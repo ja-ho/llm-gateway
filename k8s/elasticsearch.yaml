@@ -1,0 +1,372 @@
+# Elasticsearch Cluster for LLM Usage Log Storage and Analysis
+# Stores full prompts and responses from Kafka for analysis
+#
+# Architecture:
+#   Vector → Kafka → Elasticsearch (full logs with prompts)
+#                  → Batch Worker → PostgreSQL (metadata only for billing)
+#
+# Prerequisites:
+#   kubectl create namespace llm-gateway
+#
+# Deploy:
+#   kubectl apply -f elasticsearch.yaml -n llm-gateway
+
+---
+# Elasticsearch StatefulSet
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: elasticsearch
+  namespace: llm-gateway
+  labels:
+    app: elasticsearch
+spec:
+  serviceName: elasticsearch
+  replicas: 3  # 3-node cluster for high availability
+  selector:
+    matchLabels:
+      app: elasticsearch
+  template:
+    metadata:
+      labels:
+        app: elasticsearch
+    spec:
+      # Anti-affinity to spread across nodes
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchExpressions:
+                  - key: app
+                    operator: In
+                    values:
+                      - elasticsearch
+              topologyKey: kubernetes.io/hostname
+
+      initContainers:
+        # Set vm.max_map_count for Elasticsearch
+        - name: increase-vm-max-map
+          image: busybox:1.36
+          command: ["sysctl", "-w", "vm.max_map_count=262144"]
+          securityContext:
+            privileged: true
+
+        # Set file descriptor limits
+        - name: increase-fd-ulimit
+          image: busybox:1.36
+          command: ["sh", "-c", "ulimit -n 65536"]
+          securityContext:
+            privileged: true
+
+      containers:
+        - name: elasticsearch
+          image: docker.elastic.co/elasticsearch/elasticsearch:8.11.1
+          ports:
+            - containerPort: 9200
+              name: http
+              protocol: TCP
+            - containerPort: 9300
+              name: transport
+              protocol: TCP
+
+          env:
+            # Cluster configuration
+            - name: cluster.name
+              value: "llm-logs-cluster"
+            - name: node.name
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+
+            # Discovery
+            - name: discovery.seed_hosts
+              value: "elasticsearch-0.elasticsearch,elasticsearch-1.elasticsearch,elasticsearch-2.elasticsearch"
+            - name: cluster.initial_master_nodes
+              value: "elasticsearch-0,elasticsearch-1,elasticsearch-2"
+
+            # Network
+            - name: network.host
+              value: "0.0.0.0"
+
+            # Disable security (enable for production!)
+            - name: xpack.security.enabled
+              value: "false"
+            - name: xpack.security.enrollment.enabled
+              value: "false"
+
+            # Performance tuning
+            - name: ES_JAVA_OPTS
+              value: "-Xms4g -Xmx4g"  # 4GB heap (50% of container memory)
+
+            # Index lifecycle management
+            - name: xpack.ilm.enabled
+              value: "true"
+
+          resources:
+            requests:
+              memory: 8Gi
+              cpu: 2000m
+            limits:
+              memory: 8Gi
+              cpu: 4000m
+
+          volumeMounts:
+            - name: data
+              mountPath: /usr/share/elasticsearch/data
+
+          # Health checks
+          livenessProbe:
+            httpGet:
+              path: /_cluster/health
+              port: 9200
+            initialDelaySeconds: 90
+            periodSeconds: 30
+            timeoutSeconds: 10
+
+          readinessProbe:
+            httpGet:
+              path: /_cluster/health?wait_for_status=yellow&timeout=5s
+              port: 9200
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            timeoutSeconds: 10
+
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: gp3  # Change for your cloud provider
+        resources:
+          requests:
+            storage: 500Gi  # 500GB per node
+
+---
+# Elasticsearch Service (for internal access)
+apiVersion: v1
+kind: Service
+metadata:
+  name: elasticsearch
+  namespace: llm-gateway
+  labels:
+    app: elasticsearch
+spec:
+  clusterIP: None  # Headless service for StatefulSet
+  selector:
+    app: elasticsearch
+  ports:
+    - name: http
+      port: 9200
+      targetPort: 9200
+      protocol: TCP
+    - name: transport
+      port: 9300
+      targetPort: 9300
+      protocol: TCP
+
+---
+# Elasticsearch HTTP Service (for external access)
+apiVersion: v1
+kind: Service
+metadata:
+  name: elasticsearch-http
+  namespace: llm-gateway
+  labels:
+    app: elasticsearch
+spec:
+  type: LoadBalancer  # Change to ClusterIP for internal-only access
+  selector:
+    app: elasticsearch
+  ports:
+    - name: http
+      port: 9200
+      targetPort: 9200
+      protocol: TCP
+
+---
+# ConfigMap for Elasticsearch Index Template
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: elasticsearch-index-template
+  namespace: llm-gateway
+  labels:
+    app: elasticsearch
+data:
+  litellm-logs-template.json: |
+    {
+      "index_patterns": ["litellm-logs-*"],
+      "template": {
+        "settings": {
+          "number_of_shards": 3,
+          "number_of_replicas": 1,
+          "index.lifecycle.name": "litellm-logs-policy",
+          "index.lifecycle.rollover_alias": "litellm-logs",
+          "codec": "best_compression",
+          "refresh_interval": "30s"
+        },
+        "mappings": {
+          "properties": {
+            "timestamp": {
+              "type": "date"
+            },
+            "event_type": {
+              "type": "keyword"
+            },
+            "user_id": {
+              "type": "keyword"
+            },
+            "model": {
+              "type": "keyword"
+            },
+            "tokens": {
+              "type": "object",
+              "properties": {
+                "prompt": { "type": "integer" },
+                "completion": { "type": "integer" },
+                "total": { "type": "integer" }
+              }
+            },
+            "latency_ms": {
+              "type": "integer"
+            },
+            "metadata": {
+              "type": "object",
+              "properties": {
+                "request_timestamp": { "type": "date" },
+                "usage_before": { "type": "integer" },
+                "daily_limit": { "type": "integer" },
+                "policy_mode": { "type": "keyword" },
+                "fallback_applied": { "type": "boolean" },
+                "original_model": { "type": "keyword" },
+                "rpm_throttled": { "type": "boolean" },
+                "rpm_count": { "type": "integer" },
+                "rpm_limit": { "type": "integer" }
+              }
+            },
+            "prompt_text": {
+              "type": "text",
+              "analyzer": "standard"
+            },
+            "response_text": {
+              "type": "text",
+              "analyzer": "standard"
+            }
+          }
+        }
+      }
+    }
+
+  litellm-logs-ilm-policy.json: |
+    {
+      "policy": {
+        "phases": {
+          "hot": {
+            "min_age": "0ms",
+            "actions": {
+              "rollover": {
+                "max_size": "50GB",
+                "max_age": "1d"
+              },
+              "set_priority": {
+                "priority": 100
+              }
+            }
+          },
+          "warm": {
+            "min_age": "7d",
+            "actions": {
+              "forcemerge": {
+                "max_num_segments": 1
+              },
+              "shrink": {
+                "number_of_shards": 1
+              },
+              "set_priority": {
+                "priority": 50
+              }
+            }
+          },
+          "cold": {
+            "min_age": "30d",
+            "actions": {
+              "set_priority": {
+                "priority": 0
+              }
+            }
+          },
+          "delete": {
+            "min_age": "90d",
+            "actions": {
+              "delete": {}
+            }
+          }
+        }
+      }
+    }
+
+---
+# Job to create index template and ILM policy
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: elasticsearch-setup
+  namespace: llm-gateway
+  labels:
+    app: elasticsearch
+spec:
+  template:
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+        # Wait for Elasticsearch to be ready
+        - name: wait-for-elasticsearch
+          image: curlimages/curl:8.5.0
+          command:
+            - sh
+            - -c
+            - |
+              until curl -s http://elasticsearch-http:9200/_cluster/health | grep -q '"status":"yellow"\|"status":"green"'; do
+                echo "Waiting for Elasticsearch..."
+                sleep 5
+              done
+              echo "Elasticsearch is ready!"
+
+      containers:
+        - name: setup
+          image: curlimages/curl:8.5.0
+          command:
+            - sh
+            - -c
+            - |
+              # Create ILM policy
+              curl -X PUT "http://elasticsearch-http:9200/_ilm/policy/litellm-logs-policy" \
+                -H "Content-Type: application/json" \
+                -d @/config/litellm-logs-ilm-policy.json
+
+              # Create index template
+              curl -X PUT "http://elasticsearch-http:9200/_index_template/litellm-logs-template" \
+                -H "Content-Type: application/json" \
+                -d @/config/litellm-logs-template.json
+
+              # Create initial index
+              curl -X PUT "http://elasticsearch-http:9200/litellm-logs-000001" \
+                -H "Content-Type: application/json" \
+                -d '{
+                  "aliases": {
+                    "litellm-logs": {
+                      "is_write_index": true
+                    }
+                  }
+                }'
+
+              echo "Elasticsearch setup complete!"
+
+          volumeMounts:
+            - name: config
+              mountPath: /config
+
+      volumes:
+        - name: config
+          configMap:
+            name: elasticsearch-index-template

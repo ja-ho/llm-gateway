@@ -1,0 +1,363 @@
+"""
+Enterprise Redis Manager for LLM Gateway
+Optimized for 800+ TPS with atomic operations and staggered expiration.
+
+New Features:
+- SETNX for distributed locking
+- EXPIREAT for precise midnight expiration
+- Staggered expiration to prevent thundering herd
+- Connection pool tuning for high throughput
+"""
+
+import redis.asyncio as aioredis
+import os
+import hashlib
+from typing import Optional
+from datetime import datetime, timedelta, timezone
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+class EnterpriseRedisManager:
+    """
+    High-performance Redis manager for enterprise LLM gateway.
+
+    Key Features:
+    1. Atomic operations (SETNX, INCRBY, EXPIREAT)
+    2. Staggered expiration (prevent midnight thundering herd)
+    3. Connection pooling (100+ connections)
+    4. Fast timeouts (100ms)
+    """
+
+    def __init__(self):
+        self.redis: Optional[aioredis.Redis] = None
+
+    async def initialize(self):
+        """Initialize Redis connection pool with enterprise settings."""
+        try:
+            self.redis = await aioredis.from_url(
+                os.getenv("REDIS_URL", "redis://localhost:6379/0"),
+                encoding="utf-8",
+                decode_responses=True,
+                max_connections=200,  # Increased for 800+ TPS
+                socket_timeout=0.1,  # 100ms timeout (fail fast)
+                socket_connect_timeout=0.1,
+                socket_keepalive=True,
+                socket_keepalive_options={
+                    1: 1,  # TCP_KEEPIDLE
+                    2: 1,  # TCP_KEEPINTVL
+                    3: 3,  # TCP_KEEPCNT
+                },
+                retry_on_timeout=True,
+                retry_on_error=[aioredis.ConnectionError, aioredis.TimeoutError],
+                health_check_interval=30,
+            )
+
+            # Test connection
+            await self.redis.ping()
+            logger.info("Enterprise Redis connection pool initialized successfully")
+
+        except Exception as e:
+            logger.error(f"Failed to initialize Redis pool: {e}")
+            raise
+
+    async def close(self):
+        """Close Redis connection gracefully."""
+        if self.redis:
+            await self.redis.close()
+            logger.info("Redis connection closed")
+
+    # ========================================================================
+    # Atomic Operations for Rate Limiting
+    # ========================================================================
+
+    async def get(self, key: str) -> Optional[str]:
+        """Get value from Redis."""
+        try:
+            return await self.redis.get(key)
+        except Exception as e:
+            logger.error(f"Redis GET error for key={key}: {e}")
+            return None
+
+    async def set(
+        self,
+        key: str,
+        value: str,
+        ex: Optional[int] = None,
+        exat: Optional[int] = None,
+        nx: bool = False
+    ) -> bool:
+        """
+        Set value in Redis with optional expiration.
+
+        Args:
+            key: Redis key
+            value: Value to set
+            ex: Expire in N seconds
+            exat: Expire at Unix timestamp
+            nx: Only set if key doesn't exist (SETNX)
+
+        Returns:
+            True if set successfully, False if nx=True and key exists
+        """
+        try:
+            result = await self.redis.set(key, value, ex=ex, exat=exat, nx=nx)
+            return bool(result)
+        except Exception as e:
+            logger.error(f"Redis SET error for key={key}: {e}")
+            return False
+
+    async def setex(self, key: str, seconds: int, value: str):
+        """Set key with expiration in seconds."""
+        try:
+            await self.redis.setex(key, seconds, value)
+        except Exception as e:
+            logger.error(f"Redis SETEX error for key={key}: {e}")
+
+    async def expireat(self, key: str, timestamp: int):
+        """
+        Set key expiration at specific Unix timestamp.
+
+        This is critical for staggered expiration (midnight + offset).
+        """
+        try:
+            await self.redis.expireat(key, timestamp)
+        except Exception as e:
+            logger.error(f"Redis EXPIREAT error for key={key}: {e}")
+
+    async def incrby(self, key: str, amount: int) -> int:
+        """
+        Increment key by amount (atomic operation).
+
+        Returns:
+            New value after increment
+        """
+        try:
+            return await self.redis.incrby(key, amount)
+        except Exception as e:
+            logger.error(f"Redis INCRBY error for key={key}: {e}")
+            return 0
+
+    async def delete(self, *keys: str):
+        """Delete one or more keys."""
+        try:
+            await self.redis.delete(*keys)
+        except Exception as e:
+            logger.error(f"Redis DELETE error: {e}")
+
+    async def exists(self, key: str) -> bool:
+        """Check if key exists."""
+        try:
+            return bool(await self.redis.exists(key))
+        except Exception as e:
+            logger.error(f"Redis EXISTS error for key={key}: {e}")
+            return False
+
+    # ========================================================================
+    # Distributed Lock for Cold Start
+    # ========================================================================
+
+    async def acquire_lock(self, lock_key: str, ttl_seconds: int = 5) -> bool:
+        """
+        Acquire distributed lock using SETNX.
+
+        Args:
+            lock_key: Lock key name
+            ttl_seconds: Lock TTL (auto-release after timeout)
+
+        Returns:
+            True if lock acquired, False if already locked
+        """
+        try:
+            return await self.set(lock_key, "1", ex=ttl_seconds, nx=True)
+        except Exception as e:
+            logger.error(f"Error acquiring lock {lock_key}: {e}")
+            return False
+
+    async def release_lock(self, lock_key: str):
+        """Release distributed lock."""
+        try:
+            await self.delete(lock_key)
+        except Exception as e:
+            logger.error(f"Error releasing lock {lock_key}: {e}")
+
+    # ========================================================================
+    # Staggered Expiration Helpers
+    # ========================================================================
+
+    def calculate_staggered_expiration(
+        self,
+        user_id: str,
+        stagger_window_seconds: int = 3600
+    ) -> datetime:
+        """
+        Calculate staggered midnight expiration to prevent thundering herd.
+
+        Args:
+            user_id: User identifier (used to calculate consistent offset)
+            stagger_window_seconds: Stagger window size (default 1 hour)
+
+        Returns:
+            Expiration datetime (midnight + consistent offset)
+
+        Example:
+            User A: midnight + 342 seconds
+            User B: midnight + 1847 seconds
+            User C: midnight + 2951 seconds
+            (Spreads load over 1 hour instead of all at midnight)
+        """
+        # Next midnight UTC
+        now = datetime.now(timezone.utc)
+        midnight = (now + timedelta(days=1)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+
+        # Calculate consistent offset based on user_id
+        user_hash = int(hashlib.md5(user_id.encode()).hexdigest(), 16)
+        stagger_seconds = user_hash % stagger_window_seconds
+
+        return midnight + timedelta(seconds=stagger_seconds)
+
+    async def set_with_staggered_expiration(
+        self,
+        key: str,
+        value: str,
+        user_id: str,
+        stagger_window_seconds: int = 3600
+    ):
+        """
+        Set key with staggered midnight expiration.
+
+        This prevents all daily usage keys from expiring at exactly midnight,
+        which would cause a thundering herd of PostgreSQL queries.
+        """
+        try:
+            # Calculate staggered expiration
+            expiration = self.calculate_staggered_expiration(
+                user_id, stagger_window_seconds
+            )
+
+            # Set key and expiration atomically
+            await self.redis.set(key, value)
+            await self.redis.expireat(key, int(expiration.timestamp()))
+
+            logger.debug(
+                f"Set {key} with staggered expiration: {expiration.isoformat()}"
+            )
+
+        except Exception as e:
+            logger.error(f"Error setting key with staggered expiration: {e}")
+
+    # ========================================================================
+    # Pipeline Operations (for batch operations)
+    # ========================================================================
+
+    def pipeline(self, transaction: bool = True):
+        """
+        Create Redis pipeline for batch operations.
+
+        Usage:
+            async with redis_manager.pipeline() as pipe:
+                pipe.set("key1", "value1")
+                pipe.incrby("key2", 10)
+                await pipe.execute()
+        """
+        return self.redis.pipeline(transaction=transaction)
+
+    # ========================================================================
+    # Health Check & Monitoring
+    # ========================================================================
+
+    async def ping(self) -> bool:
+        """Check Redis connection health."""
+        try:
+            return await self.redis.ping()
+        except Exception as e:
+            logger.error(f"Redis ping failed: {e}")
+            return False
+
+    async def get_info(self, section: str = "all") -> dict:
+        """Get Redis server info."""
+        try:
+            return await self.redis.info(section)
+        except Exception as e:
+            logger.error(f"Error getting Redis info: {e}")
+            return {}
+
+    async def get_memory_stats(self) -> dict:
+        """Get Redis memory statistics."""
+        try:
+            info = await self.redis.info("memory")
+            return {
+                "used_memory_mb": round(info.get("used_memory", 0) / 1024 / 1024, 2),
+                "used_memory_peak_mb": round(
+                    info.get("used_memory_peak", 0) / 1024 / 1024, 2
+                ),
+                "used_memory_rss_mb": round(
+                    info.get("used_memory_rss", 0) / 1024 / 1024, 2
+                ),
+                "mem_fragmentation_ratio": info.get("mem_fragmentation_ratio", 0),
+            }
+        except Exception as e:
+            logger.error(f"Error getting memory stats: {e}")
+            return {}
+
+    async def keys(self, pattern: str) -> list:
+        """
+        Get keys matching pattern.
+
+        WARNING: Use with caution in production (can be slow on large datasets).
+        """
+        try:
+            return await self.redis.keys(pattern)
+        except Exception as e:
+            logger.error(f"Error getting keys with pattern {pattern}: {e}")
+            return []
+
+    # ========================================================================
+    # Legacy Compatibility (for existing code)
+    # ========================================================================
+
+    async def get_usage(self, scope: str, identifier: str, period: str) -> int:
+        """
+        Legacy method: Get token usage counter.
+
+        DEPRECATED: Use direct get() for better performance.
+        """
+        if period == "daily":
+            today = datetime.now(timezone.utc).strftime("%Y%m%d")
+            key = f"usage:daily:{identifier}:{today}" if identifier else f"usage:daily:global:{today}"
+        else:
+            month = datetime.now(timezone.utc).strftime("%Y%m")
+            key = f"usage:monthly:{identifier}:{month}" if identifier else f"usage:monthly:global:{month}"
+
+        value = await self.get(key)
+        return int(value) if value else 0
+
+    async def increment_usage(self, scope: str, identifier: str, tokens: int):
+        """
+        Legacy method: Increment token usage counter.
+
+        DEPRECATED: Use direct incrby() for better performance.
+        """
+        today = datetime.now(timezone.utc).strftime("%Y%m%d")
+        month = datetime.now(timezone.utc).strftime("%Y%m")
+
+        if identifier:
+            daily_key = f"usage:daily:{identifier}:{today}"
+            monthly_key = f"usage:monthly:{identifier}:{month}"
+        else:
+            daily_key = f"usage:daily:global:{today}"
+            monthly_key = f"usage:monthly:global:{month}"
+
+        async with self.pipeline(transaction=True) as pipe:
+            pipe.incrby(daily_key, tokens)
+            pipe.expire(daily_key, 86400 * 2)  # 2 days
+            pipe.incrby(monthly_key, tokens)
+            pipe.expire(monthly_key, 86400 * 40)  # 40 days
+            await pipe.execute()
+
+
+# Global singleton instance
+redis_manager = EnterpriseRedisManager()

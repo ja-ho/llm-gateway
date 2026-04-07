@@ -1,0 +1,136 @@
+version: '3.8'
+
+# Lightweight Docker Compose for Integration Testing
+# Only essential services, optimized for speed
+
+services:
+  # PostgreSQL - Test Database
+  postgres-test:
+    image: postgres:15-alpine
+    container_name: llm-gateway-postgres-test
+    environment:
+      POSTGRES_DB: llm_gateway_test
+      POSTGRES_USER: test_user
+      POSTGRES_PASSWORD: test_password
+    ports:
+      - "5433:5432"  # Different port to avoid conflicts
+    volumes:
+      - ./init_db.sql:/docker-entrypoint-initdb.d/init_db.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U test_user"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    tmpfs:
+      - /var/lib/postgresql/data  # In-memory for speed (data lost on stop)
+    networks:
+      - test-network
+
+  # Redis - Test Cache
+  redis-test:
+    image: redis:7-alpine
+    container_name: llm-gateway-redis-test
+    ports:
+      - "6380:6379"  # Different port to avoid conflicts
+    command: redis-server --save "" --appendonly no --maxmemory 128mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+    tmpfs:
+      - /data  # In-memory for speed
+    networks:
+      - test-network
+
+  # LiteLLM Proxy - Test Instance (Optional - for full integration tests)
+  litellm-test:
+    image: ghcr.io/berriai/litellm:main-latest
+    container_name: llm-gateway-litellm-test
+    command:
+      - --config
+      - /app/config.yaml
+      - --port
+      - "4000"
+    ports:
+      - "4001:4000"  # Different port
+    environment:
+      - LITELLM_MASTER_KEY=test-master-key
+      - DATABASE_URL=postgresql://test_user:test_password@postgres-test:5432/llm_gateway_test
+      - REDIS_HOST=redis-test
+      - REDIS_PORT=6379
+      - STORE_MODEL_IN_DB=True
+      - ENABLE_RPM_THROTTLING=true
+      - DEFAULT_RPM_LIMIT=12
+      - JWT_ISSUER=test-issuer
+      - JWT_AUDIENCE=test-audience
+      # Mock API keys for testing
+      - ANTHROPIC_API_KEY=test-anthropic-key
+      - OPENAI_API_KEY=test-openai-key
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./custom_callback.py:/app/custom_callback.py:ro
+      - ./litellm_jwt_auth.py:/app/litellm_jwt_auth.py:ro
+      - ./redis_manager.py:/app/redis_manager.py:ro
+      - ./database.py:/app/database.py:ro
+      - ./keys/jwt-public.pem:/app/keys/jwt-public.pem:ro
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+      redis-test:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4000/health/liveliness"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - test-network
+    profiles:
+      - full  # Only start with --profile full
+
+  # Auth Service - Test Instance (Optional)
+  auth-service-test:
+    build:
+      context: ./auth_service
+      dockerfile: Dockerfile
+    container_name: llm-gateway-auth-test
+    ports:
+      - "8001:8000"  # Different port
+    environment:
+      - ENVIRONMENT=test
+      - SSO_MOCK=true
+      - REDIS_URL=redis://redis-test:6379
+      - LITELLM_PROXY_URL=http://litellm-test:4000
+      - LITELLM_MASTER_KEY=test-master-key
+      - SESSION_SECRET=test-session-secret
+      - JWT_SECRET=test-jwt-secret
+      - JWT_ISSUER=test-issuer
+      - JWT_AUDIENCE=test-audience
+      - DAILY_TOKEN_BUCKET=1000000
+      - THROTTLED_RPM=12
+    volumes:
+      - ./keys/jwt-private.pem:/app/keys/jwt-private.pem:ro
+      - ./keys/jwks.json:/app/keys/jwks.json:ro
+    depends_on:
+      redis-test:
+        condition: service_healthy
+      litellm-test:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health', timeout=3.0)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - test-network
+    profiles:
+      - full  # Only start with --profile full
+
+networks:
+  test-network:
+    driver: bridge
+
+# No volumes defined - all data is ephemeral (tmpfs)
+# This makes tests faster and ensures clean state

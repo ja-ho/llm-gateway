@@ -1,0 +1,93 @@
+"""
+Configuration management for Auth Service
+Centralized environment variable handling with validation
+"""
+
+import os
+import secrets
+from typing import Optional
+from pydantic import Field
+from pydantic_settings import BaseSettings
+
+
+class Settings(BaseSettings):
+    """Application settings with environment variable support"""
+
+    # Environment
+    environment: str = Field(default="dev", env="ENVIRONMENT")
+    debug: bool = Field(default=False, env="DEBUG")
+
+    # SSO Configuration
+    sso_mock: bool = Field(default=True, env="SSO_MOCK")
+    sso_authorize_url: Optional[str] = Field(default=None, env="SSO_AUTHORIZE_URL")
+    sso_token_url: Optional[str] = Field(default=None, env="SSO_TOKEN_URL")
+    sso_userinfo_url: Optional[str] = Field(default=None, env="SSO_USERINFO_URL")
+    sso_issuer: Optional[str] = Field(default=None, env="SSO_ISSUER")
+    sso_client_id: Optional[str] = Field(default=None, env="SSO_CLIENT_ID")
+    sso_client_secret: Optional[str] = Field(default=None, env="SSO_CLIENT_SECRET")
+
+    # Redis
+    redis_url: str = Field(default="redis://localhost:6379", env="REDIS_URL")
+
+    # LiteLLM
+    litellm_proxy_url: str = Field(default="http://localhost:4000", env="LITELLM_PROXY_URL")
+    litellm_public_url: Optional[str] = Field(default=None, env="LITELLM_PUBLIC_URL")
+    litellm_master_key: str = Field(default="", env="LITELLM_MASTER_KEY")
+
+    # Session
+    session_secret: str = Field(
+        default_factory=lambda: secrets.token_hex(32),
+        env="SESSION_SECRET"
+    )
+    session_ttl: int = Field(default=3600, env="SESSION_TTL")
+    auth_service_url: str = Field(default="http://localhost:8000", env="AUTH_SERVICE_URL")
+
+    # User defaults
+    default_user_role: str = Field(default="internal_user", env="DEFAULT_USER_ROLE")
+
+    # Rate Limit defaults (must match LiteLLM)
+    daily_token_bucket: int = Field(default=6_000_000, env="DAILY_TOKEN_BUCKET")
+    throttled_rpm: int = Field(default=12, env="THROTTLED_RPM")
+
+    # Server
+    host: str = Field(default="0.0.0.0", env="HOST")
+    port: int = Field(default=8000, env="PORT")
+    workers: int = Field(default=1, env="WORKERS")
+
+    @property
+    def is_production(self) -> bool:
+        """Check if running in production mode"""
+        return self.environment == "production"
+
+    @property
+    def sso_redirect_uri(self) -> str:
+        """SSO redirect URI"""
+        return f"{self.auth_service_url}/auth/callback"
+
+    @property
+    def litellm_public_url_resolved(self) -> str:
+        """Resolved public URL for LiteLLM"""
+        return self.litellm_public_url or self.litellm_proxy_url
+
+    def validate_sso_config(self) -> bool:
+        """Validate SSO configuration for production"""
+        if self.sso_mock:
+            return True
+
+        required = [
+            self.sso_authorize_url,
+            self.sso_token_url,
+            self.sso_userinfo_url,
+            self.sso_client_id,
+            self.sso_client_secret,
+        ]
+        return all(required)
+
+    class Config:
+        env_file = ".env"
+        env_file_encoding = "utf-8"
+        case_sensitive = False
+
+
+# Singleton settings instance
+settings = Settings()

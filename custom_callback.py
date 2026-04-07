@@ -1,0 +1,882 @@
+"""
+Enterprise LiteLLM Custom Logger - Enhanced with RPM Throttling
+
+Combines V2 architecture with CodeMate's RPM Throttling feature:
+- Hierarchical Policy (Global → Team → User)
+- Cold Start + Distributed Lock + Staggered Expiration
+- BLOCK/FALLBACK modes
+- **RPM Throttling** (CodeMate feature): When limit exceeded, throttle to N requests/minute instead of hard block
+
+Architecture:
+- Sync Path (<  10ms): Redis-only auth & rate limiting
+- Async Path (< 1ms): Stdout JSON logging (Vector → Kafka → ClickHouse/PostgreSQL)
+"""
+
+import hashlib
+import json
+import logging
+import sys
+import asyncio
+import os
+import jwt
+from typing import Any, Dict, Literal, Optional
+from datetime import datetime, timedelta, timezone
+from fastapi import HTTPException
+from litellm.integrations.custom_logger import CustomLogger
+
+# Import managers
+from redis_manager import redis_manager
+from database import db_manager
+
+# Import JWT authenticator
+from litellm_jwt_auth import get_jwt_authenticator
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+
+# Environment variables for RPM feature
+ENABLE_RPM_THROTTLING = os.getenv("ENABLE_RPM_THROTTLING", "true").lower() == "true"
+DEFAULT_RPM_LIMIT = int(os.getenv("DEFAULT_RPM_LIMIT", "12"))
+
+
+class EnterpriseTokenLoggerEnhanced(CustomLogger):
+    """
+    Ultra-high performance logger with RPM Throttling option.
+
+    Rate Limiting Modes:
+    1. BLOCK: Hard 429 rejection (default for V2)
+    2. FALLBACK: Switch to cheaper model (V2 feature)
+    3. **RPM_THROTTLE**: Allow N requests per minute (CodeMate feature)
+
+    Key Principles:
+    1. Sync operations: Redis ONLY (no PostgreSQL blocking)
+    2. Cold Start: PostgreSQL query only when Redis key missing (with distributed lock)
+    3. Async operations: Stdout JSON emit (Vector will collect)
+    4. No heavy I/O: No OTEL, no Kafka producer, no direct DB insert
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.initialized = False
+
+        # Performance tuning
+        self.redis_timeout = 0.1  # 100ms timeout for Redis operations
+        self.db_timeout = 0.1     # 100ms timeout for PostgreSQL (Cold Start only)
+        self.cold_start_lock_ttl = 5  # 5 seconds lock for Cold Start initialization
+
+        # RPM throttling config
+        self.enable_rpm_throttling = ENABLE_RPM_THROTTLING
+        self.default_rpm_limit = DEFAULT_RPM_LIMIT
+
+    # ========================================================================
+    # SYNC PATH: Authentication & Rate Limiting (< 10ms target)
+    # ========================================================================
+
+    async def async_pre_call_hook(
+        self,
+        user_api_key_dict: Dict[str, Any],
+        cache: Any,
+        data: Dict[str, Any],
+        call_type: Literal["completion", "embeddings", "image_generation", "moderation", "audio_transcription"],
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Synchronous control plane: Auth + Rate Limit + RPM Throttling.
+
+        Flow:
+        1. Extract Virtual API Key → Authenticate via Redis
+        2. Check daily usage in Redis
+        3. If key missing (Cold Start) → Query PostgreSQL with distributed lock
+        4. Check policy mode:
+           - BLOCK: Return 429
+           - FALLBACK: Switch model
+           - RPM_THROTTLE: Check requests per minute
+
+        Performance: < 10ms (Redis only), < 50ms (Cold Start with PostgreSQL)
+        """
+        try:
+            # Lazy initialization
+            if not self.initialized:
+                await self._initialize()
+
+            # Extract Virtual API Key from request
+            api_key = user_api_key_dict.get("api_key", "")
+            if not api_key:
+                logger.warning("Missing API key in request")
+                raise HTTPException(status_code=401, detail="Missing API key")
+
+            # Step 1: Authenticate - Get user info (JWT or API Key)
+            auth_result = await self._authenticate_user(api_key)
+            if not auth_result:
+                logger.warning(f"Authentication failed for key: {api_key[:16]}...")
+                raise HTTPException(status_code=401, detail="Invalid API key")
+
+            user_id = auth_result.get("user_id")
+            auth_method = auth_result.get("auth_method", "unknown")
+
+            # Store user_id in metadata for later use
+            if "metadata" not in data:
+                data["metadata"] = {}
+            data["metadata"]["_user_id"] = user_id
+            data["metadata"]["_auth_method"] = auth_method
+            data["metadata"]["_api_key_hash"] = self._hash_key(api_key)
+            data["metadata"]["_request_timestamp"] = datetime.now(timezone.utc).isoformat()
+
+            # Step 2: Rate Limiting - Check daily usage
+            today = datetime.now(timezone.utc).strftime("%Y%m%d")
+            current_usage = await self._get_daily_usage(user_id, today)
+
+            # Get policy based on auth method
+            if auth_method == "jwt":
+                # JWT: team_id, role already in payload (SSO에서 처리함)
+                # DB 조회 없이 Redis에서 team policy만 조회
+                team_id = auth_result.get("team_id")
+                team_name = auth_result.get("team_name")
+                role = auth_result.get("role", "user")
+                allowed_models = auth_result.get("allowed_models", [])
+
+                # Team policy 조회 (Redis cached)
+                if team_id:
+                    policy = await self._get_team_policy(team_id)
+                else:
+                    policy = {"daily_limit": 0, "mode": "BLOCK"}
+
+                # JWT에 allowed_models가 있으면 우선 사용
+                if allowed_models:
+                    policy["allowed_models"] = allowed_models
+
+                logger.debug(f"JWT auth: user={user_id}, team={team_name}, role={role}")
+
+            else:
+                # API Key: 기존 방식 (DB lookup)
+                policy = await self._get_user_policy(user_id)
+                team_id = policy.get("team_id")
+                team_name = policy.get("team_name")
+                role = policy.get("role", "user")
+
+            # Apply time-based policy (P2 Feature)
+            policy = await self._get_time_based_policy(policy, team_id=team_id, agent_id=agent_id)
+
+            daily_limit = policy.get("daily_limit", 0)
+            mode = policy.get("mode", "BLOCK")  # BLOCK, FALLBACK, or RPM_THROTTLE
+            fallback_model = policy.get("fallback_model", "")
+            rpm_limit = policy.get("rpm_limit", self.default_rpm_limit)
+
+            # Store agent info in metadata (for UC 1.2/1.5 logging and analytics)
+            agent_id = policy.get("agent_id")
+            agent_name = policy.get("agent_name")
+            agent_type = policy.get("agent_type")
+
+            if agent_id:
+                data["metadata"]["_agent_id"] = str(agent_id)
+                data["metadata"]["_agent_name"] = agent_name
+                data["metadata"]["_agent_type"] = agent_type
+
+            # Store team info in metadata (for team-based analytics)
+            if team_id:
+                data["metadata"]["_team_id"] = str(team_id)
+                data["metadata"]["_team_name"] = team_name
+                data["metadata"]["_role"] = role
+
+            # Step 3: Team-based Permission Checks
+            allowed_models = policy.get("allowed_models", [])
+            allowed_routes = policy.get("allowed_routes", [])
+
+            # Check model permission
+            requested_model = data.get("model", "")
+            if allowed_models and len(allowed_models) > 0:
+                if requested_model not in allowed_models:
+                    logger.warning(
+                        f"Model access denied: team={team_name}, model={requested_model}, "
+                        f"allowed={allowed_models}"
+                    )
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"Team '{team_name}' does not have access to model '{requested_model}'. Allowed models: {', '.join(allowed_models)}"
+                    )
+
+            # Check route permission (if route info available)
+            # Note: Route checking requires request path which may not be available in all contexts
+            # This is a placeholder for future implementation if route info is added to data dict
+
+            # Check if limit exceeded
+            if daily_limit > 0 and current_usage >= daily_limit:
+                logger.warning(
+                    f"Daily limit exceeded: user={user_id}, "
+                    f"usage={current_usage}, limit={daily_limit}, mode={mode}"
+                )
+
+                # Handle based on mode
+                if mode == "BLOCK":
+                    # Hard block (429)
+                    raise HTTPException(
+                        status_code=429,
+                        detail=f"Daily token limit exceeded. Used: {current_usage:,}, Limit: {daily_limit:,}. Resets at midnight UTC."
+                    )
+
+                elif mode == "FALLBACK" and fallback_model:
+                    # Switch to fallback model
+                    original_model = data.get("model", "")
+                    data["model"] = fallback_model
+                    logger.info(
+                        f"Switching to fallback model: {original_model} → {fallback_model} "
+                        f"(user={user_id}, usage={current_usage}/{daily_limit})"
+                    )
+                    data["metadata"]["_fallback_applied"] = True
+                    data["metadata"]["_original_model"] = original_model
+
+                elif mode == "RPM_THROTTLE" or self.enable_rpm_throttling:
+                    # RPM Throttling: Allow N requests per minute
+                    current_minute = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+                    rpm_key = f"rpm:{user_id}:{current_minute}"
+
+                    # Increment RPM counter
+                    rpm_count = await redis_manager.redis.incr(rpm_key)
+                    if rpm_count == 1:
+                        # Set expiration on first increment
+                        await redis_manager.redis.expire(rpm_key, 60)
+
+                    # Check if exceeded RPM limit
+                    if rpm_count > rpm_limit:
+                        raise HTTPException(
+                            status_code=429,
+                            detail=(
+                                f"Daily token limit ({daily_limit:,}) exceeded. "
+                                f"Currently limited to {rpm_limit} requests per minute. "
+                                f"Resets at midnight UTC."
+                            )
+                        )
+
+                    logger.info(
+                        f"RPM throttling: user={user_id}, requests={rpm_count}/{rpm_limit} this minute"
+                    )
+                    data["metadata"]["_rpm_throttled"] = True
+                    data["metadata"]["_rpm_count"] = rpm_count
+                    data["metadata"]["_rpm_limit"] = rpm_limit
+
+                else:
+                    # Unknown mode or no fallback model: default to BLOCK
+                    raise HTTPException(
+                        status_code=429,
+                        detail=f"Daily token limit exceeded. Used: {current_usage:,}, Limit: {daily_limit:,}"
+                    )
+
+            # Store current usage for logging
+            data["metadata"]["_usage_before"] = current_usage
+            data["metadata"]["_daily_limit"] = daily_limit
+            data["metadata"]["_policy_mode"] = mode
+
+            logger.debug(f"Request authorized: user={user_id}, usage={current_usage}/{daily_limit}, mode={mode}")
+            return data
+
+        except HTTPException:
+            raise  # Re-raise HTTP exceptions (401, 429)
+        except Exception as e:
+            logger.error(f"Error in async_pre_call_hook: {e}", exc_info=True)
+            # Fail-open: Allow request on unexpected errors (avoid total outage)
+            logger.warning("Failing open due to unexpected error")
+            return data
+
+    # ========================================================================
+    # ASYNC PATH: Token Deduction + Stdout Logging (< 1ms target)
+    # ========================================================================
+
+    async def async_log_success_event(
+        self,
+        kwargs: Dict[str, Any],
+        response_obj: Any,
+        start_time: float,
+        end_time: float
+    ):
+        """
+        Asynchronous data plane: Token deduction + Log emission.
+
+        Flow:
+        1. Extract token usage from response
+        2. INCRBY Redis counter (sync, critical)
+        3. Emit JSON log to stdout (async, fire-and-forget)
+
+        Performance: < 1ms (Redis INCRBY + stdout write)
+        """
+        try:
+            # Extract metadata
+            metadata = kwargs.get("metadata", {})
+            user_id = metadata.get("_user_id")
+
+            if not user_id:
+                logger.warning("Missing user_id in success event metadata")
+                return
+
+            # Extract token usage from response
+            total_tokens = 0
+            prompt_tokens = 0
+            completion_tokens = 0
+
+            if hasattr(response_obj, "usage"):
+                total_tokens = getattr(response_obj.usage, "total_tokens", 0)
+                prompt_tokens = getattr(response_obj.usage, "prompt_tokens", 0)
+                completion_tokens = getattr(response_obj.usage, "completion_tokens", 0)
+
+            if total_tokens <= 0:
+                logger.debug("No tokens to log (streaming or error)")
+                return
+
+            # Step 1: Deduct tokens from Redis daily counter
+            today = datetime.now(timezone.utc).strftime("%Y%m%d")
+            await redis_manager.increment_usage("daily", user_id, total_tokens, today)
+
+            # Step 2: Emit JSON log to stdout (Vector will collect)
+            await self._emit_usage_log(
+                user_id=user_id,
+                model=kwargs.get("model", ""),
+                tokens={
+                    "prompt": prompt_tokens,
+                    "completion": completion_tokens,
+                    "total": total_tokens,
+                },
+                latency_ms=int((end_time - start_time) * 1000),
+                metadata=metadata,
+            )
+
+            logger.debug(
+                f"Usage logged: user={user_id}, tokens={total_tokens}, "
+                f"latency={(end_time - start_time)*1000:.1f}ms"
+            )
+
+        except Exception as e:
+            logger.error(f"Error in async_log_success_event: {e}", exc_info=True)
+            # Fail-open: Don't block successful responses due to logging errors
+
+    # ========================================================================
+    # Helper Methods
+    # ========================================================================
+
+    async def _initialize(self):
+        """Lazy initialization of connections"""
+        logger.info("Initializing EnterpriseTokenLoggerEnhanced...")
+        # Redis and DB managers are already initialized via imports
+        self.initialized = True
+        logger.info("EnterpriseTokenLoggerEnhanced initialized successfully")
+
+    def _hash_key(self, api_key: str) -> str:
+        """Hash API key for caching (SHA256)"""
+        return hashlib.sha256(api_key.encode()).hexdigest()
+
+    async def _authenticate_user(self, token: str) -> Optional[Dict[str, Any]]:
+        """
+        Authenticate user via JWT or API Key.
+
+        Supports two authentication methods:
+        1. JWT Token (stateless, returns full payload with team_id, role)
+        2. API Key (stateful, returns only user_id)
+
+        Token format detection:
+        - If starts with "sk-": API Key
+        - Otherwise: JWT Token
+
+        Returns:
+            - JWT: dict with user_id, team_id, role, etc.
+            - API Key: dict with only user_id (for backward compatibility)
+        """
+        # Detect authentication method
+        if token.startswith("sk-"):
+            # API Key authentication (existing flow)
+            user_id = await self._authenticate_api_key(token)
+            return {"user_id": user_id, "auth_method": "api_key"} if user_id else None
+        else:
+            # JWT authentication (returns full payload)
+            jwt_payload = await self._authenticate_jwt(token)
+            if jwt_payload:
+                jwt_payload["auth_method"] = "jwt"
+            return jwt_payload
+
+    async def _authenticate_api_key(self, api_key: str) -> Optional[str]:
+        """
+        Authenticate user via API Key (stateful).
+
+        Flow:
+        1. Check Redis cache
+        2. If miss, query PostgreSQL
+        3. Cache result for 5 minutes
+
+        Returns: user_id or None
+        """
+        api_key_hash = self._hash_key(api_key)
+        cache_key = f"auth:api_key:{api_key_hash}"
+
+        # Try Redis cache first
+        user_id = await redis_manager.redis.get(cache_key)
+        if user_id:
+            logger.debug(f"API Key auth cache hit: {user_id}")
+            return user_id.decode() if isinstance(user_id, bytes) else user_id
+
+        # Cold Start: Query PostgreSQL
+        logger.debug(f"API Key auth cache miss, querying PostgreSQL: {api_key[:16]}...")
+
+        try:
+            user_data = await db_manager.get_user_by_api_key(api_key_hash)
+
+            if user_data:
+                # Extract user_id from returned dict
+                user_id = str(user_data.get("user_id"))
+                is_active = user_data.get("is_active", True)
+
+                # Double-check is_active (defense in depth)
+                if not is_active:
+                    logger.warning(
+                        f"Inactive user attempted access: {user_id}. "
+                        f"API key: {api_key[:16]}..."
+                    )
+                    return None
+
+                # Cache for 5 minutes
+                await redis_manager.redis.setex(cache_key, 300, user_id)
+                logger.info(f"User authenticated via API Key: {user_id} (active)")
+                return user_id
+            else:
+                logger.warning(f"API key not found or user inactive: {api_key[:16]}...")
+                return None
+
+        except Exception as e:
+            logger.error(f"Database authentication error: {e}")
+            return None
+
+    async def _authenticate_jwt(self, token: str) -> Optional[Dict[str, Any]]:
+        """
+        Authenticate user via JWT token (stateless).
+
+        Flow:
+        1. Verify JWT signature with JWKS (local cache)
+        2. Extract user_id, team_id, role from payload
+        3. No database lookup required (SSO already provisioned)
+
+        Returns: dict with user_id, team_id, team_name, role, allowed_models
+        """
+        try:
+            jwt_auth = get_jwt_authenticator()
+            payload = jwt_auth.verify_token(token)
+
+            user_id = payload.get("user_id")
+            if not user_id:
+                logger.warning("JWT payload missing user_id (sub)")
+                return None
+
+            logger.info(f"User authenticated via JWT: {user_id}, team={payload.get('team_name')}")
+
+            # Return full JWT payload (includes team_id, role, etc.)
+            return payload
+
+        except jwt.ExpiredSignatureError:
+            logger.warning("JWT token expired")
+            return None
+
+        except jwt.InvalidTokenError as e:
+            logger.warning(f"Invalid JWT token: {str(e)}")
+            return None
+
+        except Exception as e:
+            logger.error(f"JWT authentication error: {e}")
+            return None
+
+    async def _get_daily_usage(self, user_id: str, date_str: str) -> int:
+        """
+        Get daily usage from Redis with Cold Start handling.
+
+        Returns: current token usage (int)
+        """
+        redis_key = f"usage:daily:{user_id}:{date_str}"
+
+        # Try Redis first
+        usage_str = await redis_manager.redis.get(redis_key)
+        if usage_str is not None:
+            return int(usage_str)
+
+        # Cold Start: Need to initialize from PostgreSQL
+        logger.debug(f"Cold Start: usage key not found for {user_id} on {date_str}")
+
+        # Distributed lock to prevent race condition
+        lock_key = f"lock:{redis_key}"
+        lock_acquired = await redis_manager.redis.set(
+            lock_key, "1", nx=True, ex=self.cold_start_lock_ttl
+        )
+
+        if not lock_acquired:
+            # Another request is already initializing, wait and retry
+            logger.debug(f"Lock not acquired, waiting for initialization: {lock_key}")
+            await asyncio.sleep(0.05)  # 50ms
+            usage_str = await redis_manager.redis.get(redis_key)
+            return int(usage_str) if usage_str else 0
+
+        # We have the lock, query PostgreSQL
+        try:
+            usage = await db_manager.get_daily_usage_from_db(
+                user_id, date_str, timeout=self.db_timeout
+            )
+
+            # Set in Redis with staggered expiration
+            midnight = self._get_next_midnight_with_stagger(user_id)
+            await redis_manager.redis.set(redis_key, usage)
+            await redis_manager.redis.expireat(redis_key, int(midnight.timestamp()))
+
+            logger.info(
+                f"Cold Start complete: user={user_id}, date={date_str}, usage={usage}, "
+                f"expires_at={midnight.isoformat()}"
+            )
+
+            return usage
+
+        except Exception as e:
+            logger.error(f"Cold Start failed: {e}")
+            # Fail-open: return 0 to allow request
+            return 0
+
+        finally:
+            # Always release lock
+            await redis_manager.redis.delete(lock_key)
+
+    def _get_next_midnight_with_stagger(self, user_id: str) -> datetime:
+        """
+        Calculate next midnight UTC with staggered offset.
+
+        Distributes expiration over 1 hour to prevent thundering herd.
+        Offset is deterministic per user_id.
+        """
+        now = datetime.now(timezone.utc)
+        midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+
+        # Stagger: 0-3600 seconds based on user_id hash
+        user_hash = int(hashlib.md5(user_id.encode()).hexdigest(), 16)
+        stagger_seconds = user_hash % 3600
+
+        return midnight + timedelta(seconds=stagger_seconds)
+
+    async def _get_user_policy(self, user_id: str) -> Dict[str, Any]:
+        """
+        Get user's policy from Redis cache + PostgreSQL fallback.
+
+        Policy Resolution Priority: Agent > Team > User > Default
+
+        Returns: {
+            "daily_limit": int,
+            "mode": "BLOCK" | "FALLBACK" | "RPM_THROTTLE",
+            "fallback_model": str (if mode=FALLBACK),
+            "rpm_limit": int (if mode=RPM_THROTTLE),
+            "agent_id": UUID (if user belongs to agent),
+            "agent_name": str,
+            "agent_type": "internal_model_agent" | "external_model_agent",
+            "team_id": UUID (if user belongs to team),
+            "team_name": str,
+            "allowed_models": list (team-level model restrictions),
+            "allowed_routes": list (team-level route restrictions),
+            "role": "user" | "team_admin" | "sys_admin"
+        }
+        """
+        cache_key = f"policy:daily_limit:{user_id}"
+
+        # Try Redis cache
+        policy_json = await redis_manager.redis.get(cache_key)
+        if policy_json:
+            return json.loads(policy_json)
+
+        # Cold Start: Query PostgreSQL for policy (includes agent and team info)
+        logger.debug(f"Policy cache miss, querying PostgreSQL for user: {user_id}")
+
+        try:
+            db_policy = await db_manager.get_user_policy(user_id)
+
+            # Parse allowed_models and allowed_routes from JSONB
+            allowed_models = db_policy.get("allowed_models", [])
+            allowed_routes = db_policy.get("allowed_routes", [])
+
+            # Handle JSONB parsing if needed
+            if isinstance(allowed_models, str):
+                import json
+                allowed_models = json.loads(allowed_models)
+            if isinstance(allowed_routes, str):
+                import json
+                allowed_routes = json.loads(allowed_routes)
+
+            # Transform database format to callback format
+            policy = {
+                "daily_limit": db_policy.get("daily_token_limit", 0),
+                "mode": db_policy.get("over_limit_action", "BLOCK"),
+                "fallback_model": db_policy.get("fallback_model", ""),
+                "rpm_limit": self.default_rpm_limit,
+                # Agent info (for UC 1.2/1.5 logging)
+                "agent_id": db_policy.get("agent_id"),
+                "agent_name": db_policy.get("agent_name"),
+                "agent_type": db_policy.get("agent_type"),
+                # Team info (for team-based permissions and analytics)
+                "team_id": db_policy.get("team_id"),
+                "team_name": db_policy.get("team_name"),
+                "allowed_models": allowed_models or [],
+                "allowed_routes": allowed_routes or [],
+                "role": db_policy.get("role", "user"),
+            }
+
+            # Cache for 10 minutes
+            await redis_manager.redis.setex(cache_key, 600, json.dumps(policy))
+
+            logger.info(
+                f"User policy loaded from DB: {user_id} → "
+                f"limit={policy['daily_limit']}, mode={policy['mode']}, "
+                f"agent={policy.get('agent_name', 'N/A')}, "
+                f"team={policy.get('team_name', 'N/A')}, "
+                f"role={policy.get('role')}"
+            )
+            return policy
+
+        except Exception as e:
+            logger.error(f"Failed to load user policy: {e}")
+            # Fail-open: return unlimited policy
+            return {
+                "daily_limit": 0,  # 0 = unlimited
+                "mode": "BLOCK",
+                "fallback_model": "",
+                "rpm_limit": self.default_rpm_limit,
+                "agent_id": None,
+                "agent_name": None,
+                "agent_type": None,
+                "team_id": None,
+                "team_name": None,
+                "allowed_models": [],
+                "allowed_routes": [],
+                "role": "user",
+            }
+
+    async def _get_team_policy(self, team_id: str) -> Dict[str, Any]:
+        """
+        Get team's policy from Redis cache + PostgreSQL fallback.
+
+        JWT 인증 시 사용 - team_id로 직접 조회 (user_id 불필요)
+
+        Returns: {
+            "daily_limit": int,
+            "mode": "BLOCK" | "FALLBACK" | "RPM_THROTTLE",
+            "fallback_model": str,
+            "rpm_limit": int,
+            "allowed_models": list,
+            "allowed_routes": list
+        }
+        """
+        cache_key = f"policy:team:{team_id}"
+
+        # Try Redis cache
+        policy_json = await redis_manager.redis.get(cache_key)
+        if policy_json:
+            return json.loads(policy_json)
+
+        # Cold Start: Query PostgreSQL for team policy
+        logger.debug(f"Team policy cache miss, querying PostgreSQL for team: {team_id}")
+
+        try:
+            team_policy = await db_manager.get_team_by_id(team_id)
+
+            if not team_policy:
+                logger.warning(f"Team {team_id} not found in DB")
+                return {
+                    "daily_limit": 0,
+                    "mode": "BLOCK",
+                    "fallback_model": "",
+                    "rpm_limit": self.default_rpm_limit,
+                    "allowed_models": [],
+                    "allowed_routes": [],
+                }
+
+            # Get policy details if team has policy_id
+            policy_id = team_policy.get("policy_id")
+            if policy_id:
+                policy_details = await db_manager.get_policy_by_id(policy_id)
+            else:
+                policy_details = {}
+
+            # Parse allowed_models and allowed_routes
+            allowed_models = team_policy.get("allowed_models", [])
+            allowed_routes = team_policy.get("allowed_routes", [])
+
+            if isinstance(allowed_models, str):
+                import json
+                allowed_models = json.loads(allowed_models)
+            if isinstance(allowed_routes, str):
+                import json
+                allowed_routes = json.loads(allowed_routes)
+
+            # Build policy dict
+            policy = {
+                "daily_limit": policy_details.get("daily_token_limit", 0),
+                "mode": policy_details.get("over_limit_action", "BLOCK"),
+                "fallback_model": policy_details.get("fallback_model", ""),
+                "rpm_limit": self.default_rpm_limit,
+                "allowed_models": allowed_models or [],
+                "allowed_routes": allowed_routes or [],
+            }
+
+            # Cache for 10 minutes
+            await redis_manager.redis.setex(cache_key, 600, json.dumps(policy))
+
+            logger.info(f"Team policy loaded from DB: {team_id} → limit={policy['daily_limit']}")
+            return policy
+
+        except Exception as e:
+            logger.error(f"Failed to load team policy for {team_id}: {e}")
+            # Fail-open: return unlimited policy
+            return {
+                "daily_limit": 0,
+                "mode": "BLOCK",
+                "fallback_model": "",
+                "rpm_limit": self.default_rpm_limit,
+                "allowed_models": [],
+                "allowed_routes": [],
+            }
+
+    async def _get_user_daily_limit(self, user_id: str) -> int:
+        """Backward compatibility: Get daily limit only"""
+        policy = await self._get_user_policy(user_id)
+        return policy.get("daily_limit", 0)
+
+    async def _get_time_based_policy(self, policy: Dict[str, Any], team_id: Optional[str] = None, agent_id: Optional[str] = None) -> Dict[str, Any]:
+        """
+        시간대별 동적 정책 적용 (P2 Feature)
+
+        Redis에서 시간대별 스케줄 조회 후 현재 시간에 맞는 정책 오버라이드
+
+        예시 스케줄:
+        {
+            "rules": [
+                {
+                    "name": "Business Hours",
+                    "start_hour": 9,
+                    "end_hour": 18,
+                    "mode": "FALLBACK",
+                    "fallback_model": "llama-3-8b",
+                    "description": "Peak hours - use internal model"
+                },
+                {
+                    "name": "Off Hours",
+                    "start_hour": 18,
+                    "end_hour": 9,
+                    "mode": "ALLOW",
+                    "fallback_model": null,
+                    "description": "Off-peak - allow any model"
+                }
+            ]
+        }
+
+        Args:
+            policy: 기본 정책 dict
+            team_id: 팀 ID (팀 레벨 스케줄 조회용)
+            agent_id: 에이전트 ID (에이전트 레벨 스케줄 조회용)
+
+        Returns:
+            시간대별 정책이 적용된 policy dict
+        """
+        current_hour = datetime.now(timezone.utc).hour
+
+        # Priority: Agent Schedule > Team Schedule
+        schedule_key = None
+        if agent_id:
+            schedule_key = f"policy:schedule:agent:{agent_id}"
+        elif team_id:
+            schedule_key = f"policy:schedule:team:{team_id}"
+
+        if not schedule_key:
+            # 스케줄 키가 없으면 기본 정책 반환
+            return policy
+
+        try:
+            # Redis에서 스케줄 조회
+            schedule_json = await redis_manager.redis.get(schedule_key)
+
+            if not schedule_json:
+                # 스케줄이 없으면 기본 정책 반환
+                return policy
+
+            schedule_config = json.loads(schedule_json)
+            rules = schedule_config.get("rules", [])
+
+            # 현재 시간에 맞는 rule 찾기
+            for rule in rules:
+                start_hour = rule.get("start_hour", 0)
+                end_hour = rule.get("end_hour", 24)
+
+                # Wrap-around case (e.g., 18-9 means 18:00-23:59 and 00:00-09:00)
+                if start_hour > end_hour:
+                    if current_hour >= start_hour or current_hour < end_hour:
+                        matched_rule = rule
+                        break
+                else:
+                    if start_hour <= current_hour < end_hour:
+                        matched_rule = rule
+                        break
+            else:
+                # 매칭되는 rule이 없으면 기본 정책 반환
+                return policy
+
+            # 시간대 정책 적용
+            if "mode" in matched_rule:
+                policy["mode"] = matched_rule["mode"]
+            if "fallback_model" in matched_rule:
+                policy["fallback_model"] = matched_rule["fallback_model"]
+            if "daily_limit" in matched_rule:
+                policy["daily_limit"] = matched_rule["daily_limit"]
+            if "rpm_limit" in matched_rule:
+                policy["rpm_limit"] = matched_rule["rpm_limit"]
+
+            logger.info(
+                f"Time-based policy applied: hour={current_hour}, rule='{matched_rule.get('name')}', "
+                f"mode={policy['mode']}, fallback={policy.get('fallback_model', 'N/A')}"
+            )
+
+        except json.JSONDecodeError as e:
+            logger.error(f"Failed to parse schedule JSON from {schedule_key}: {e}")
+        except Exception as e:
+            logger.error(f"Failed to apply time-based policy: {e}")
+
+        return policy
+
+    async def _emit_usage_log(
+        self,
+        user_id: str,
+        model: str,
+        tokens: Dict[str, int],
+        latency_ms: int,
+        metadata: Dict[str, Any],
+    ):
+        """
+        Emit JSON log to stdout (Vector will collect).
+
+        Fire-and-forget: No waiting, no error handling.
+        """
+        log_entry = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event_type": "llm_usage",
+            "user_id": user_id,
+            "model": model,
+            "tokens": tokens,
+            "latency_ms": latency_ms,
+            "metadata": {
+                "request_timestamp": metadata.get("_request_timestamp"),
+                "usage_before": metadata.get("_usage_before"),
+                "daily_limit": metadata.get("_daily_limit"),
+                "policy_mode": metadata.get("_policy_mode"),
+                "fallback_applied": metadata.get("_fallback_applied", False),
+                "original_model": metadata.get("_original_model"),
+                "rpm_throttled": metadata.get("_rpm_throttled", False),
+                "rpm_count": metadata.get("_rpm_count"),
+                "rpm_limit": metadata.get("_rpm_limit"),
+                # Agent info (for UC 1.2/1.5 analytics)
+                "agent_id": metadata.get("_agent_id"),
+                "agent_name": metadata.get("_agent_name"),
+                "agent_type": metadata.get("_agent_type"),
+                # Team info (for team-based analytics)
+                "team_id": metadata.get("_team_id"),
+                "team_name": metadata.get("_team_name"),
+                "role": metadata.get("_role"),
+            },
+        }
+
+        # Print to stdout (Vector will capture)
+        print(json.dumps(log_entry), file=sys.stdout, flush=True)
+
+
+# Singleton instance
+proxy_handler_instance = EnterpriseTokenLoggerEnhanced()

@@ -1,0 +1,43 @@
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: redis-warmup
+  namespace: llm-gateway
+  labels:
+    app: redis-warmup
+spec:
+  # Run every day at 23:50 UTC (10 minutes before midnight)
+  schedule: "50 23 * * *"
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  concurrencyPolicy: Forbid  # Don't run concurrent warmup jobs
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: redis-warmup
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: warmup
+              image: your-registry/litellm-v2:latest  # Same image as LiteLLM
+              command: ["python"]
+              args: ["/app/warmup_cron.py"]
+              env:
+                - name: REDIS_HOST
+                  value: "redis"
+                - name: REDIS_PORT
+                  value: "6379"
+                - name: DATABASE_URL
+                  value: "postgresql://llm_gateway:changeme@postgres:5432/llm_gateway"
+                - name: LOG_LEVEL
+                  value: "INFO"
+              resources:
+                requests:
+                  memory: "256Mi"
+                  cpu: "200m"
+                limits:
+                  memory: "512Mi"
+                  cpu: "500m"

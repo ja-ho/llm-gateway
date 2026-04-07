@@ -1,0 +1,31 @@
+# LiteLLM Proxy Server and Core Dependencies
+litellm[proxy]>=1.40.0
+
+# Database
+asyncpg>=0.29.0  # High-performance async PostgreSQL driver
+
+# Redis
+redis[hiredis]>=5.0.0  # Async Redis with performance optimizations
+
+# Web Framework
+fastapi>=0.104.0
+uvicorn[standard]>=0.24.0
+
+# Utilities
+python-dotenv>=1.0.0
+pydantic>=2.5.0
+
+# JWT Authentication
+PyJWT[crypto]>=2.8.0  # JWT token generation and verification
+cryptography>=41.0.0  # RSA key support for JWT
+
+# Kafka (for async logging pipeline)
+kafka-python>=2.0.2  # Apache Kafka client
+aiokafka>=0.8.1      # Async Kafka client
+
+# Elasticsearch (log storage and analysis)
+elasticsearch>=8.11.0  # Elasticsearch client
+elasticsearch-async>=6.2.0  # Async Elasticsearch client
+
+# Logging
+structlog>=23.2.0  # Better structured logging (optional)

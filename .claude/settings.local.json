@@ -1,0 +1,26 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(dir /b)",
+      "Bash(docker-compose up:*)",
+      "Bash(ls:*)",
+      "Bash(test:*)",
+      "Bash(psql -h \"$POSTGRES_HOST:-localhost\" -U \"$POSTGRES_USER:-postgres\" -d \"$POSTGRES_DB:-llm_gateway\" -f C:Userssamsungllm-gatewaymigrations002_add_team_roles_and_permissions.sql)",
+      "Bash(findstr:*)",
+      "Bash(dir /B C:Userssamsungllm-gateway*.py)",
+      "Bash(pip install:*)",
+      "Bash(python -m pytest:*)",
+      "Bash(python:*)",
+      "Bash(docker-compose:*)",
+      "Bash(docker images:*)",
+      "Bash(pytest:*)",
+      "Bash(timeout /t 10 /nobreak)",
+      "Bash(docker exec:*)",
+      "Bash(git init:*)",
+      "Bash(git branch:*)",
+      "Bash(git remote add:*)",
+      "Bash(git add:*)",
+      "Bash(dir /s /b nul)"
+    ]
+  }
+}

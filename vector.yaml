@@ -1,0 +1,260 @@
+# Vector Configuration for LLM Gateway
+# Collects JSON logs from LiteLLM stdout and forwards to Kafka
+#
+# Deployment Options:
+# 1. Sidecar: Deploy Vector as sidecar container in same Pod (recommended)
+# 2. DaemonSet: Deploy Vector as DaemonSet on each node
+# 3. Standalone: Run Vector separately and collect logs via file
+
+# ============================================================================
+# Data Source: LiteLLM Stdout
+# ============================================================================
+sources:
+  litellm_stdout:
+    type: exec
+    mode: streaming
+    command:
+      - tail
+      - -f
+      - /var/log/litellm/stdout.log  # LiteLLM stdout redirected to file
+    # Alternative for Kubernetes sidecar:
+    # type: kubernetes_logs
+    # pod_annotation_fields:
+    #   container_name: "litellm"
+
+  # Alternative: Read from Docker stdout
+  litellm_docker:
+    type: docker_logs
+    include_containers:
+      - litellm-proxy
+    # Only process JSON logs
+    exclude_messages: "^(?!\\{)"  # Filter non-JSON lines
+
+# ============================================================================
+# Transforms: Parse and Enrich
+# ============================================================================
+transforms:
+  # Parse JSON logs
+  parse_json:
+    type: remap
+    inputs:
+      - litellm_stdout
+      - litellm_docker
+    source: |
+      # Parse JSON
+      . = parse_json!(.message)
+
+      # Add Vector metadata
+      .vector_timestamp = now()
+      .source_host = get_hostname!()
+
+      # Validate required fields
+      if !exists(.event_type) {
+        abort
+      }
+
+      # Only process LLM usage events
+      if .event_type != "llm_usage" && .event_type != "llm_failure" {
+        abort
+      }
+
+  # Enrich with additional metadata
+  enrich:
+    type: remap
+    inputs:
+      - parse_json
+    source: |
+      # Calculate cost (example: $0.01 per 1000 tokens for Claude Sonnet)
+      if exists(.tokens.total) {
+        model_cost_per_1k = if contains(.model, "claude-3-5-sonnet") {
+          0.015
+        } else if contains(.model, "claude-3-haiku") {
+          0.0008
+        } else if contains(.model, "gpt-4") {
+          0.03
+        } else {
+          0.01
+        }
+
+        .estimated_cost = (.tokens.total / 1000.0) * model_cost_per_1k
+      }
+
+      # Extract date components for partitioning
+      if exists(.timestamp) {
+        parsed_time = parse_timestamp!(.timestamp, format: "%+")
+        .date = format_timestamp!(parsed_time, format: "%Y-%m-%d")
+        .hour = format_timestamp!(parsed_time, format: "%H")
+      }
+
+  # Filter (optional: remove test traffic, etc.)
+  filter:
+    type: filter
+    inputs:
+      - enrich
+    condition: |
+      # Exclude test users
+      !includes(["test_user", "demo_user"], .user_id)
+
+# ============================================================================
+# Sinks: Kafka, ClickHouse, PostgreSQL
+# ============================================================================
+sinks:
+  # Primary: Kafka (fan-out to multiple consumers)
+  kafka_litellm_logs:
+    type: kafka
+    inputs:
+      - filter
+    # Kubernetes service name for Kafka
+    bootstrap_servers: "${KAFKA_BROKERS:-llm-kafka-kafka-bootstrap.llm-gateway.svc.cluster.local:9092}"
+    topic: litellm-logs  # Match topic in k8s/kafka.yaml
+    encoding:
+      codec: json
+    compression: snappy
+
+    # High throughput settings
+    batch:
+      max_bytes: 1048576  # 1MB
+      timeout_secs: 1     # Flush every 1 second
+
+    # Kafka producer settings
+    librdkafka_options:
+      "client.id": "vector-litellm"
+      "compression.type": "snappy"
+      "linger.ms": "100"  # Batch for 100ms
+      "acks": "1"         # Leader acknowledgment (fast)
+      "max.in.flight.requests.per.connection": "5"
+
+    # Buffer settings (handle backpressure)
+    buffer:
+      type: disk
+      max_size: 10737418240  # 10GB disk buffer
+      when_full: block
+
+  # Secondary: Elasticsearch (log analysis)
+  # Note: Batch worker will consume from Kafka and write to Elasticsearch
+  # This direct sink is optional (for real-time indexing)
+  elasticsearch_logs:
+    type: elasticsearch
+    inputs:
+      - filter
+    # Kubernetes service name for Elasticsearch
+    endpoint: "${ELASTICSEARCH_ENDPOINT:-http://elasticsearch-http.llm-gateway.svc.cluster.local:9200}"
+    index: litellm-logs  # Match index in k8s/elasticsearch.yaml
+
+    # High-performance bulk insert
+    bulk:
+      index: "litellm-logs"
+      action: create
+    batch:
+      max_events: 1000    # Batch 1k events
+      timeout_secs: 5     # Or every 5 seconds
+
+    # Encoding
+    encoding:
+      codec: json
+
+    # Buffer settings
+    buffer:
+      type: disk
+      max_size: 5368709120  # 5GB disk buffer
+      when_full: block
+
+  # Future: ClickHouse (when implemented)
+  # clickhouse_analytics:
+  #   type: clickhouse
+  #   inputs:
+  #     - filter
+  #   endpoint: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}"
+  #   database: llm_gateway
+  #   table: token_usage_logs
+  #
+  #   # High-performance batch insert
+  #   batch:
+  #     max_events: 10000   # Batch 10k events
+  #     timeout_secs: 10    # Or every 10 seconds
+  #
+  #   # Encoding
+  #   encoding:
+  #     codec: json
+  #
+  #   # ClickHouse table schema (future):
+  #   # CREATE TABLE llm_gateway.token_usage_logs (
+  #   #     timestamp DateTime64(3),
+  #   #     event_type String,
+  #   #     user_id String,
+  #   #     model String,
+  #   #     prompt_tokens UInt32,
+  #   #     completion_tokens UInt32,
+  #   #     total_tokens UInt32,
+  #   #     latency_ms UInt32,
+  #   #     estimated_cost Float64,
+  #   #     date Date,
+  #   #     hour UInt8
+  #   # ) ENGINE = MergeTree()
+  #   # PARTITION BY toYYYYMM(date)
+  #   # ORDER BY (date, user_id, timestamp);
+
+  # Tertiary: File backup (debugging & disaster recovery)
+  file_backup:
+    type: file
+    inputs:
+      - filter
+    path: /var/log/vector/litellm-usage-%Y-%m-%d.log
+    encoding:
+      codec: json
+
+    # Compression for long-term storage
+    compression: gzip
+
+    # Rotation
+    rotation:
+      max_bytes: 1073741824  # 1GB per file
+      max_files: 30          # Keep 30 days
+
+  # Optional: S3 for long-term archival
+  s3_archive:
+    type: aws_s3
+    inputs:
+      - filter
+    bucket: "${S3_BUCKET:-llm-usage-logs}"
+    region: "${AWS_REGION:-us-east-1}"
+    key_prefix: "litellm-usage/year=%Y/month=%m/day=%d/"
+
+    encoding:
+      codec: json
+    compression: gzip
+
+    # High-performance batching
+    batch:
+      max_bytes: 104857600  # 100MB per S3 object
+      timeout_secs: 300     # Or every 5 minutes
+
+    # Lifecycle (move to Glacier after 90 days via S3 lifecycle policy)
+
+  # Optional: Prometheus metrics exporter
+  prometheus_metrics:
+    type: prometheus_exporter
+    address: 0.0.0.0:9598
+    # Exposes:
+    # - vector_events_processed_total
+    # - vector_buffer_events
+    # - etc.
+
+# ============================================================================
+# Global Configuration
+# ============================================================================
+api:
+  enabled: true
+  address: 0.0.0.0:8686
+  # Access at http://localhost:8686/graphql
+
+# Logging
+log_schema:
+  host_key: hostname
+  message_key: message
+  timestamp_key: timestamp
+
+# Health check
+healthcheck:
+  enabled: true
+  require_healthy: true

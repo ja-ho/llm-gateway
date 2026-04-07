@@ -1,0 +1,391 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: llm-gateway-postgres
+    environment:
+      POSTGRES_DB: llm_gateway
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init_db.sql:/docker-entrypoint-initdb.d/init_db.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - llm-gateway
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: llm-gateway-redis
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - llm-gateway
+
+  # LiteLLM Proxy
+  litellm:
+    image: ghcr.io/berriai/litellm:main-latest
+    container_name: llm-gateway-litellm
+    command:
+      - --config
+      - /app/config.yaml
+      - --port
+      - "4000"
+    ports:
+      - "4000:4000"
+    environment:
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-sk-1234}
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/llm_gateway
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - STORE_MODEL_IN_DB=True
+      # V2 Enhanced settings
+      - ENABLE_RPM_THROTTLING=${ENABLE_RPM_THROTTLING:-true}
+      - DEFAULT_RPM_LIMIT=${DEFAULT_RPM_LIMIT:-12}
+      # JWT Authentication
+      - JWT_JWKS_URL=${JWT_JWKS_URL:-}
+      - JWT_ISSUER=${JWT_ISSUER:-llm-gateway-auth-service}
+      - JWT_AUDIENCE=${JWT_AUDIENCE:-llm-gateway-api}
+      # Provider API Keys
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./api.json:/app/api.json:ro
+      - ./custom_callback.py:/app/custom_callback.py:ro
+      - ./litellm_jwt_auth.py:/app/litellm_jwt_auth.py:ro
+      - ./redis_manager.py:/app/redis_manager.py:ro
+      - ./database.py:/app/database.py:ro
+      - ./keys/jwt-public.pem:/app/keys/jwt-public.pem:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4000/health/liveliness"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+    networks:
+      - llm-gateway
+
+  # Auth Service (SSO + Web UI)
+  auth-service:
+    build:
+      context: ./auth_service
+      dockerfile: Dockerfile
+    container_name: llm-gateway-auth
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./keys/jwt-private.pem:/app/keys/jwt-private.pem:ro
+      - ./keys/jwks.json:/app/keys/jwks.json:ro
+    environment:
+      # Environment
+      - ENVIRONMENT=${ENVIRONMENT:-dev}
+      - SSO_MOCK=${SSO_MOCK:-true}
+
+      # Redis
+      - REDIS_URL=redis://redis:6379
+
+      # LiteLLM
+      - LITELLM_PROXY_URL=http://litellm:4000
+      - LITELLM_PUBLIC_URL=${LITELLM_PUBLIC_URL:-http://localhost:4000}
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-sk-1234}
+
+      # Session
+      - SESSION_SECRET=${SESSION_SECRET:-change-me-in-production}
+      - SESSION_TTL=${SESSION_TTL:-3600}
+      - AUTH_SERVICE_URL=${AUTH_SERVICE_URL:-http://localhost:8000}
+
+      # User defaults
+      - DEFAULT_USER_ROLE=${DEFAULT_USER_ROLE:-internal_user}
+
+      # SSO Configuration (for production, set SSO_MOCK=false)
+      - SSO_AUTHORIZE_URL=${SSO_AUTHORIZE_URL:-}
+      - SSO_TOKEN_URL=${SSO_TOKEN_URL:-}
+      - SSO_USERINFO_URL=${SSO_USERINFO_URL:-}
+      - SSO_ISSUER=${SSO_ISSUER:-}
+      - SSO_CLIENT_ID=${SSO_CLIENT_ID:-}
+      - SSO_CLIENT_SECRET=${SSO_CLIENT_SECRET:-}
+
+      # JWT Token Generation
+      - JWT_PRIVATE_KEY=${JWT_PRIVATE_KEY:-}
+      - JWT_SECRET=${JWT_SECRET:-dev-secret-change-in-production}
+      - JWT_ISSUER=${JWT_ISSUER:-llm-gateway-auth-service}
+      - JWT_AUDIENCE=${JWT_AUDIENCE:-llm-gateway-api}
+
+      # Rate Limit defaults (must match LiteLLM)
+      - DAILY_TOKEN_BUCKET=${DAILY_TOKEN_BUCKET:-6000000}
+      - THROTTLED_RPM=${THROTTLED_RPM:-12}
+    depends_on:
+      redis:
+        condition: service_healthy
+      litellm:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health', timeout=3.0)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - llm-gateway
+
+  # Optional: Redis Commander (Web UI)
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    container_name: llm-gateway-redis-ui
+    environment:
+      - REDIS_HOSTS=local:redis:6379
+    ports:
+      - "8081:8081"
+    depends_on:
+      - redis
+    restart: unless-stopped
+    networks:
+      - llm-gateway
+
+  # Optional: pgAdmin (PostgreSQL Web UI)
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: llm-gateway-pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@example.com}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-admin}
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+    ports:
+      - "8080:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    depends_on:
+      - postgres
+    restart: unless-stopped
+    networks:
+      - llm-gateway
+
+  # Zookeeper (for Kafka)
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: llm-gateway-zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper/data
+      - zookeeper_logs:/var/lib/zookeeper/log
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - llm-gateway
+
+  # Kafka (Message Queue for Async Logging)
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: llm-gateway-kafka
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    ports:
+      - "9092:9092"
+      - "9093:9093"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+      KAFKA_LOG_RETENTION_HOURS: 168  # 7 days
+      KAFKA_COMPRESSION_TYPE: snappy
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "kafka-topics", "--bootstrap-server", "localhost:9092", "--list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - llm-gateway
+
+  # Elasticsearch (Log Storage and Analysis)
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.1
+    container_name: llm-gateway-elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms2g -Xmx2g"
+      - cluster.name=llm-logs-cluster
+      - node.name=elasticsearch-node1
+    ports:
+      - "9200:9200"
+      - "9300:9300"
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+    networks:
+      - llm-gateway
+
+  # Batch Worker (Kafka Consumer → Elasticsearch + PostgreSQL)
+  batch-worker:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM python:3.11-slim
+        WORKDIR /app
+        RUN pip install --no-cache-dir kafka-python elasticsearch asyncpg
+        COPY tools/batch_worker.py /app/
+        CMD ["python", "batch_worker.py"]
+    container_name: llm-gateway-batch-worker
+    environment:
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - KAFKA_TOPIC=litellm-logs
+      - KAFKA_GROUP_ID=batch-worker
+      - ELASTICSEARCH_URL=http://elasticsearch:9200
+      - ELASTICSEARCH_INDEX=litellm-logs
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=llm_gateway
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}
+      - BATCH_SIZE=100
+      - COMMIT_INTERVAL=10
+    depends_on:
+      kafka:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - llm-gateway
+
+  # Monitoring Worker (Fallback Monitor + Monthly Reports)
+  monitoring-worker:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM python:3.11-slim
+        WORKDIR /app
+        RUN apt-get update && apt-get install -y cron && rm -rf /var/lib/apt/lists/*
+        RUN pip install --no-cache-dir requests asyncpg
+        COPY tools/fallback_monitor.py /app/tools/
+        COPY tools/monthly_cost_report.py /app/tools/
+        RUN mkdir -p /app/reports
+        # Cron 설정
+        RUN echo "*/10 * * * * python /app/tools/fallback_monitor.py >> /var/log/cron.log 2>&1" > /etc/cron.d/monitoring
+        RUN echo "0 9 1 * * python /app/tools/monthly_cost_report.py >> /var/log/cron.log 2>&1" >> /etc/cron.d/monitoring
+        RUN chmod 0644 /etc/cron.d/monitoring
+        RUN crontab /etc/cron.d/monitoring
+        RUN touch /var/log/cron.log
+        CMD cron && tail -f /var/log/cron.log
+    container_name: llm-gateway-monitoring
+    environment:
+      - ELASTICSEARCH_URL=http://elasticsearch:9200
+      - ELASTICSEARCH_INDEX=litellm-logs
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=llm_gateway
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
+    volumes:
+      - ./reports:/app/reports
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - llm-gateway
+
+  # Kibana (Elasticsearch UI for UC 2.3: Real-time Monitoring)
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.11.1
+    container_name: llm-gateway-kibana
+    ports:
+      - "5601:5601"
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      - ELASTICSEARCH_USERNAME=elastic
+      - ELASTICSEARCH_PASSWORD=${ELASTIC_PASSWORD:-}
+      - SERVER_NAME=llm-gateway-kibana
+      - SERVER_HOST=0.0.0.0
+      # Disable security for local development
+      - XPACK_SECURITY_ENABLED=false
+      - XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY=min-32-byte-long-strong-encryption-key-for-kibana
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:5601/api/status || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+    networks:
+      - llm-gateway
+
+networks:
+  llm-gateway:
+    driver: bridge
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  pgadmin_data:
+    driver: local
+  zookeeper_data:
+    driver: local
+  zookeeper_logs:
+    driver: local
+  kafka_data:
+    driver: local
+  elasticsearch_data:
+    driver: local

@@ -1,0 +1,144 @@
+{
+  "enterprise_llm_gateway": {
+    "id": "enterprise_llm_gateway",
+    "name": "Enterprise LLM Gateway",
+    "description": "High-performance LLM proxy supporting 6000-8000 concurrent users at 800+ TPS",
+    "env": ["ENTERPRISE_API_KEY"],
+    "api": "https://api.company.com/v1",
+    "npm": "@ai-sdk/openai-compatible",
+    "models": {
+      "claude-3-5-sonnet-20241022": {
+        "id": "claude-3-5-sonnet-20241022",
+        "name": "Claude 3.5 Sonnet",
+        "provider": "anthropic",
+        "maxInputTokens": 200000,
+        "maxOutputTokens": 8192,
+        "pricing": {
+          "input": 0.003,
+          "output": 0.015
+        },
+        "capabilities": {
+          "completion": true,
+          "chat": true,
+          "tools": true,
+          "vision": true
+        }
+      },
+      "claude-3-opus-20240229": {
+        "id": "claude-3-opus-20240229",
+        "name": "Claude 3 Opus",
+        "provider": "anthropic",
+        "maxInputTokens": 200000,
+        "maxOutputTokens": 4096,
+        "pricing": {
+          "input": 0.015,
+          "output": 0.075
+        },
+        "capabilities": {
+          "completion": true,
+          "chat": true,
+          "tools": true,
+          "vision": true
+        }
+      },
+      "claude-3-haiku-20240307": {
+        "id": "claude-3-haiku-20240307",
+        "name": "Claude 3 Haiku",
+        "provider": "anthropic",
+        "maxInputTokens": 200000,
+        "maxOutputTokens": 4096,
+        "pricing": {
+          "input": 0.00025,
+          "output": 0.00125
+        },
+        "capabilities": {
+          "completion": true,
+          "chat": true,
+          "tools": true,
+          "vision": true
+        },
+        "tags": ["fast", "cost-effective", "fallback"]
+      },
+      "gpt-4-turbo-2024-04-09": {
+        "id": "gpt-4-turbo-2024-04-09",
+        "name": "GPT-4 Turbo",
+        "provider": "openai",
+        "maxInputTokens": 128000,
+        "maxOutputTokens": 4096,
+        "pricing": {
+          "input": 0.01,
+          "output": 0.03
+        },
+        "capabilities": {
+          "completion": true,
+          "chat": true,
+          "tools": true,
+          "vision": true
+        }
+      },
+      "gpt-3.5-turbo-0125": {
+        "id": "gpt-3.5-turbo-0125",
+        "name": "GPT-3.5 Turbo",
+        "provider": "openai",
+        "maxInputTokens": 16385,
+        "maxOutputTokens": 4096,
+        "pricing": {
+          "input": 0.0005,
+          "output": 0.0015
+        },
+        "capabilities": {
+          "completion": true,
+          "chat": true,
+          "tools": true
+        },
+        "tags": ["fast", "cost-effective", "fallback"]
+      }
+    },
+    "fallback_models": {
+      "description": "Recommended fallback models when daily limit is exceeded",
+      "primary_fallback": "claude-3-haiku-20240307",
+      "secondary_fallback": "gpt-3.5-turbo-0125"
+    },
+    "features": {
+      "rate_limiting": {
+        "enabled": true,
+        "modes": ["BLOCK", "FALLBACK", "RPM_THROTTLE"],
+        "hierarchical_policy": true,
+        "default_daily_limit": 6000000
+      },
+      "authentication": {
+        "methods": ["sso", "api_key"],
+        "sso_providers": ["oidc", "saml"]
+      },
+      "performance": {
+        "target_tps": 800,
+        "max_concurrent_users": 8000,
+        "avg_latency_ms": 1
+      }
+    }
+  },
+  "local_development": {
+    "id": "local_development",
+    "name": "Local Development",
+    "description": "Local LiteLLM instance for development and testing",
+    "env": ["LOCAL_API_KEY"],
+    "api": "http://localhost:4000/v1",
+    "npm": "@ai-sdk/openai-compatible",
+    "models": {
+      "claude-3-5-sonnet-20241022": {
+        "id": "claude-3-5-sonnet-20241022",
+        "name": "Claude 3.5 Sonnet (Local)",
+        "provider": "anthropic",
+        "maxInputTokens": 200000,
+        "maxOutputTokens": 8192
+      },
+      "gpt-4-turbo-2024-04-09": {
+        "id": "gpt-4-turbo-2024-04-09",
+        "name": "GPT-4 Turbo (Local)",
+        "provider": "openai",
+        "maxInputTokens": 128000,
+        "maxOutputTokens": 4096
+      }
+    }
+  }
+}

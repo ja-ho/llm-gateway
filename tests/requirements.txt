@@ -1,0 +1,50 @@
+# Test dependencies for LLM Gateway
+
+# Testing frameworks
+pytest==7.4.3
+pytest-asyncio==0.21.1
+pytest-cov==4.1.0
+pytest-mock==3.12.0
+pytest-timeout==2.2.0
+pytest-xdist==3.5.0  # Parallel test execution
+
+# HTTP testing
+httpx==0.25.2
+httpx-sse==0.4.0  # Server-Sent Events support
+fastapi[all]==0.109.0
+starlette==0.35.1  # TestClient is included in starlette
+
+# Mocking
+responses==0.24.1
+faker==22.0.0
+
+# Async support (asyncio is built-in to Python)
+aioredis==2.0.1
+
+# Database testing
+asyncpg==0.29.0
+aiosqlite==0.19.0  # For in-memory DB tests
+
+# Data validation
+pydantic==2.5.3
+
+# Utilities
+python-dotenv==1.0.0
+pyyaml==6.0.1
+
+# Code coverage
+coverage[toml]==7.4.0
+
+# Load testing
+locust==2.20.0
+
+# For integration tests
+redis==5.0.1
+kafka-python==2.0.2
+
+# JWT testing
+pyjwt==2.8.0
+cryptography==41.0.7
+
+# Date/time utilities
+python-dateutil==2.8.2

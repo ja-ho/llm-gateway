@@ -1,0 +1,809 @@
+# 엔터프라이즈 LLM 게이트웨이
+
+6000-8000명의 동시 사용자를 위한 JWT + Device Flow 인증, 토큰 사용량 제어, RPM 스로틀링을 갖춘 프로덕션 환경용 LLM 게이트웨이입니다. Kafka + Elasticsearch를 활용한 비동기 로깅 파이프라인을 지원합니다. 코딩 에이전트 클라이언트(Roo Code, Cline, Claude Code, Continue)에 최적화되어 있습니다.
+
+## 🚀 빠른 시작
+
+### 사전 요구사항
+
+- Docker Desktop (Windows/Mac) 또는 Docker Engine (Linux)
+- LLM 프로바이더 API 키 (Anthropic, OpenAI 등)
+
+### 1. 클론 및 설정
+
+```bash
+git clone <your-repo>
+cd llm-gateway
+
+# 환경 변수 파일 복사 및 편집
+cp .env.example .env
+# .env 파일에 API 키 및 설정 입력
+```
+
+### 2. 모든 서비스 시작
+
+```bash
+docker-compose up -d
+```
+
+다음 서비스들이 시작됩니다:
+- **PostgreSQL** (포트 5432) - 사용자 정책, 팀 관리, 결제 로그
+- **Redis** (포트 6379) - 세션, 토큰 카운터, 정책 캐시
+- **SSO 인증 서비스** (포트 8000) - SSO 로그인, 사용자 프로비저닝, JWT 생성
+- **LiteLLM Proxy** (포트 4000) - JWT/API Key 검증을 통한 LLM 게이트웨이
+- **Vector** (사이드카) - LiteLLM 로그 수집
+- **Kafka** (포트 9092/9093) - 비동기 로깅을 위한 메시지 큐
+- **Elasticsearch** (포트 9200) - 프롬프트 포함 전체 로그 저장
+- **Batch Worker** - PostgreSQL에 결제 메타데이터를 기록하는 Kafka 컨슈머
+- **Monitoring Worker** - Fallback 알림 및 월간 비용 리포트 생성 (P1)
+
+### 3. 서비스 접근
+
+- **인증 서비스 (웹 UI)**: http://localhost:8000
+- **LiteLLM API**: http://localhost:4000
+- **Kibana (로그 분석)**: http://localhost:5601
+- **Redis Commander**: http://localhost:8081 (선택사항)
+- **pgAdmin**: http://localhost:8080 (선택사항)
+
+### 4. API 키 생성
+
+1. http://localhost:8000 접속
+2. "Login with SSO" 클릭 (mock 모드: 자동 로그인)
+3. "Manage API Keys"로 이동
+4. API 키 생성 및 복사
+
+### 5. 게이트웨이 테스트
+
+```bash
+curl -X POST http://localhost:4000/chat/completions \
+  -H "Authorization: Bearer <your-api-key>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "claude-3-5-sonnet-20241022",
+    "messages": [{"role": "user", "content": "안녕하세요!"}],
+    "stream": true
+  }'
+```
+
+## 📂 프로젝트 구조
+
+```
+llm-gateway/
+├── README.md                          # 이 파일
+├── docker-compose.yml                 # 로컬 개발 환경 설정
+├── config.yaml                        # LiteLLM 설정
+├── init_db.sql                        # 데이터베이스 스키마
+├── requirements.txt                   # Python 의존성
+│
+├── auth_service/                      # 🔐 모듈식 FastAPI 인증 서비스
+│   ├── config.py                      # Pydantic 설정
+│   ├── models/                        # 데이터 검증 모델
+│   ├── services/                      # 비즈니스 로직
+│   ├── routers/                       # HTTP 엔드포인트
+│   ├── utils/                         # 공유 유틸리티
+│   ├── dependencies.py                # FastAPI 의존성
+│   ├── app.py                         # 메인 애플리케이션
+│   ├── requirements.txt
+│   └── Dockerfile
+│
+├── custom_callback.py                 # 🎯 RPM 스로틀링을 지원하는 LiteLLM 콜백
+├── redis_manager.py                   # Redis 작업
+├── database.py                        # PostgreSQL 작업
+├── litellm_jwt_auth.py                # JWT 인증
+├── api.json                           # CLI 도구용 모델 검색
+├── vector.yaml                        # Vector 로깅 설정
+│
+├── docs/                              # 📚 문서
+│   ├── DOCS.md                        # 문서 인덱스
+│   ├── SSO_SERVICE.md                 # SSO 통합 가이드 ⭐
+│   ├── TEAM_MANAGEMENT.md             # 팀 기반 정책 ⭐
+│   ├── USE_CASE_VALIDATION.md         # 사용 사례 검증
+│   ├── NEXT_STEPS.md                  # 배포 체크리스트
+│   ├── DOCKER_COMPOSE_GUIDE.md        # 로컬 개발 가이드
+│   ├── INTEGRATED_FEATURES.md         # 기능 문서
+│   ├── ENTERPRISE_ARCHITECTURE.md     # 상세 아키텍처
+│   ├── PERFORMANCE.md                 # 성능 최적화
+│   └── SCALING.md                     # 확장 가이드
+│
+├── migrations/                        # 🔄 데이터베이스 마이그레이션
+│   ├── README.md
+│   ├── 001_init.sql
+│   └── 002_add_team_roles_and_permissions.sql
+│
+├── scripts/                           # 🔧 배치 스크립트 및 빠른 가이드
+│   ├── start.bat                      # 서비스 시작 (Windows)
+│   ├── stop.bat                       # 서비스 중지 (Windows)
+│   ├── test.bat                       # 테스트 실행 (Windows)
+│   ├── setup.bat                      # 초기 설정 (Windows)
+│   └── 실행방법.txt                   # 빠른 시작 가이드 (한글)
+│
+├── tools/                             # 🛠️ 유틸리티 및 헬퍼 스크립트
+│   ├── hash_api_key.py                # API 키 해시 생성
+│   ├── warmup_cron.py                 # 워밍업 크론 작업 (K8s)
+│   ├── batch_worker.py                # 결제용 Kafka 컨슈머
+│   ├── test_gateway.py                # 레거시 게이트웨이 테스트
+│   ├── test_local.py                  # 레거시 로컬 테스트
+│   ├── fallback_monitor.py            # Fallback 모니터링 (P1)
+│   ├── monthly_cost_report.py         # 월간 비용 리포트 (P1)
+│   └── locustfile.py                  # 부하 테스트 (P2)
+│
+├── tests/                             # 🧪 포괄적인 테스트 스위트 (신규) ⭐
+│   ├── conftest.py                    # Pytest fixtures 및 설정
+│   ├── pytest.ini                     # Pytest 설정
+│   ├── requirements.txt               # 테스트 의존성
+│   ├── README.md                      # 테스트 가이드
+│   ├── UNIT_TEST_SUMMARY.md           # 단위 테스트 커버리지 상세 (50 tests ✅)
+│   │
+│   ├── unit/                          # ✅ 단위 테스트 (빠름, mock 전용)
+│   │   ├── test_auth_logic.py         # JWT, SSO, RBAC, API keys (13 tests)
+│   │   ├── test_ratelimit_logic.py    # Token limits, RPM, policies (12 tests)
+│   │   ├── test_real_code.py          # 프로덕션 알고리즘 추출 (10 tests)
+│   │   └── test_basic.py              # 프레임워크 검증 (15 tests)
+│   │
+│   ├── integration/                   # ⏳ 통합 테스트 (실제 서비스 필요)
+│   │   ├── test_auth_service.py       # Auth service 전체 통합
+│   │   ├── test_custom_callback.py    # Custom callback 통합
+│   │   ├── test_fallback_monitor.py   # Fallback 알림 (P1)
+│   │   ├── test_monthly_cost_report.py # 비용 리포트 (P1)
+│   │   └── test_schedule_api.py       # Time-based 정책 (P2)
+│   │
+│   └── e2e/                           # 🚧 E2E 테스트 (전체 플로우)
+│       └── test_complete_flow.py      # SSO → API → Logging
+│
+└── k8s/                               # ☸️ Kubernetes 매니페스트
+    ├── namespace.yaml
+    ├── postgresql.yaml
+    ├── redis.yaml
+    ├── litellm.yaml
+    ├── auth-service.yaml
+    ├── ingress.yaml
+    ├── secrets-example.yaml
+    └── warmup-cronjob.yaml
+```
+
+## 🏗️ 아키텍처 개요
+
+### 서비스 분리 (SSO + Proxy)
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                   SSO 서비스 (포트 8000)                     │
+│  auth_service - FastAPI 애플리케이션                        │
+│                                                              │
+│  🔐 인증 및 사용자 관리                                     │
+│  ├─ SSO 로그인 (OIDC/외부 SSO)                             │
+│  ├─ 사용자 프로비저닝 (DB: 팀 할당, 역할 매핑)              │
+│  ├─ JWT 생성 (RS256, team_id + role 추가)                  │
+│  ├─ JWKS 엔드포인트 (/.well-known/jwks.json)               │
+│  ├─ 세션 관리 (Redis)                                       │
+│  ├─ 관리자 패널 (팀/정책/에이전트 관리)                     │
+│  └─ OAuth 2.0 Device Flow (CLI 도구용)                     │
+└─────────────────────────────────────────────────────────────┘
+         │
+         │ 강화된 JWT (포함: user_id, team_id, role, allowed_models)
+         │ 또는 API Key (하위 호환성)
+         ▼
+┌─────────────────────────────────────────────────────────────┐
+│              LLM Proxy (포트 4000) - LiteLLM                │
+│                                                              │
+│  🚀 속도 제한 및 요청 라우팅                                │
+│  ┌────────────────────────────────────────────────────┐    │
+│  │ custom_callback.py                                 │    │
+│  │  ├─ async_pre_call_hook (동기 제어 플레인)        │    │
+│  │  │   ├─ JWT 검증 (SSO의 JWKS)                     │    │
+│  │  │   ├─ JWT payload에서 team_id 추출              │    │
+│  │  │   ├─ Redis: 팀 정책 조회 (DB ✗)                │    │
+│  │  │   ├─ 권한 확인 (모델, 라우트)                  │    │
+│  │  │   ├─ 속도 제한 (일일/월간 한도)                │    │
+│  │  │   └─ RPM 스로틀링 (한도 초과 시)               │    │
+│  │  └─ async_log_success_event (비동기 데이터 플레인)│    │
+│  │      ├─ Redis 카운터 업데이트                      │    │
+│  │      └─ JSON 로그 출력 (stdout → Vector)          │    │
+│  └────────────────────────────────────────────────────┘    │
+└──────────┬──────────────────┬─────────────────────────────┘
+           │                  │
+           │ 4. LLM API       │ 3. 로그 (stdout)
+           ▼                  ▼
+    ┌──────────┐      ┌──────────────┐
+    │   LLM    │      │   Vector     │
+    │프로바이더│      │  (사이드카)   │
+    │ (Claude, │      └──────┬───────┘
+    │  OpenAI) │             │ Kafka로 전달
+    └──────────┘             ▼
+                     ┌───────────────┐
+                     │  Kafka        │ (메시지 큐)
+                     └───┬───────┬───┘
+                         │       │
+          ┌──────────────┘       └──────────────┐
+          ▼                                     ▼
+    ┌──────────────┐                   ┌──────────────┐
+    │Elasticsearch │                   │ PostgreSQL   │
+    │   (분석)     │                   │   (결제)     │
+    └──────────────┘                   └──────────────┘
+```
+
+**성능:**
+- JWT 인증: **DB 쿼리 = 0회** (Redis만 사용)
+- API Key 인증: DB 쿼리 = 1-2회 (Cold Start 폴백)
+- 총 오버헤드: **< 10ms**
+
+## ✨ 주요 기능
+
+### 1. 이중 인증 시스템
+
+**JWT 인증 (무상태, 고성능)**
+- **SSO 서비스** (포트 8000)가 로그인 처리 및 팀 정보가 추가된 JWT 생성
+- **JWT 강화**: `team_id`, `team_name`, `role`, `allowed_models`를 로그인 시 포함
+- **LLM Proxy** (포트 4000)는 JWKS를 통해 JWT 검증 (DB 조회 없음, < 1ms)
+- **OAuth 2.0 Device Flow** - CLI 도구용 (Roo Code, Cline, Claude Code, Continue)
+- **RS256 서명**: 보안을 위한 비대칭 키 (SSO에 개인키, Proxy에 공개키)
+- 1시간 토큰 만료 및 자동 갱신
+
+**API Key 인증 (하위 호환성)**
+- 기존 통합을 위한 전통적인 API 키 인증
+- Redis 캐시 + PostgreSQL 폴백
+- JWT와 API Key 방식 모두 병렬 지원
+
+**SSO 인증 서비스 (별도 서비스)**
+- **외부 SSO 통합**: OIDC/SAML (Keycloak, Azure AD, Okta)
+- **Mock 모드**: 로컬 개발용 자동 로그인
+- **사용자 자동 프로비저닝**: 첫 로그인 시 팀 생성 및 역할 할당
+- **관리자 패널**: 팀 관리, 정책 설정, 사용량 분석
+- **세션 관리**: 설정 가능한 TTL을 가진 Redis 기반
+- **웹 UI**: 사용자 대시보드, API 키 관리, JWT 토큰 생성
+- 자세한 아키텍처는 [docs/SSO_SERVICE.md](docs/SSO_SERVICE.md) 참조
+
+### 2. 계층적 정책 검증 및 RPM 스로틀링
+
+**3가지 적용 모드:**
+
+1. **BLOCK 모드** (기본값)
+   - HTTP 429 반환 및 명확한 에러 메시지
+   - 코딩 에이전트가 사용자에게 즉시 에러 표시
+
+2. **FALLBACK 모드**
+   - 폴백 모델로 전환 (예: `claude-3-haiku-20240307`)
+   - 비용 절감으로 서비스 가용성 유지
+
+3. **RPM_THROTTLE 모드**
+   - 일일 토큰 버킷 초과 시, 분당 N개 요청으로 스로틀링
+   - 제어된 속도로 계속 사용 허용
+   - 기본값: 분당 12개 요청
+   - 비용 제어하면서 서비스 완전 중단 방지
+
+**정책 해결 계층**: 에이전트 → 팀 → 사용자 → 기본값
+- **에이전트**: 에이전트별 재정의 (예: Roo Code에 다른 한도)
+- **팀**: 팀 기반 정책 (엔지니어링, 마케팅 등)
+- **사용자**: 개별 사용자 정책
+- **기본값**: 시스템 전체 폴백 정책
+
+자세한 팀 관리는 [docs/TEAM_MANAGEMENT.md](docs/TEAM_MANAGEMENT.md) 참조
+
+### 3. Cold Start 방지
+
+- **분산 락**: 동시 버킷 초기화 방지
+- **분산 만료**: 버킷이 무작위 시간에 만료 (23:50-23:59)
+- **워밍업 크론 작업**: Kubernetes CronJob이 매일 23:50에 버킷 사전 초기화
+- **비동기 전송**: 이전 버킷 값을 새 버킷으로 전송
+
+### 4. 스트리밍 인식 토큰 카운팅
+
+- 100% 스트리밍 응답을 올바르게 처리
+- LiteLLM 응답 객체에서 사용량 추출
+- 원자적 Redis INCRBY 작업
+- TTL 기반 키 만료 (자동 정리)
+
+### 5. 비동기 로깅 파이프라인
+
+**아키텍처: LiteLLM → Vector → Kafka → Elasticsearch + PostgreSQL**
+
+- **LiteLLM**: stdout에만 JSON 로그 출력 (DB I/O 없음)
+- **Vector**: 사이드카로 로그 수집, Kafka로 전달
+- **Kafka**: 800 TPS를 위한 12개 파티션의 메시지 큐
+- **Elasticsearch**: 프롬프트 포함 전체 로그 저장 (분석용)
+- **Batch Worker**: Kafka 소비, PostgreSQL에 메타데이터 기록 (결제용)
+
+**장점:**
+- LiteLLM 프록시에서 I/O 오버헤드 제로
+- Kafka 버퍼링을 통한 백프레셔 처리
+- Elasticsearch로 전문 검색
+- 분석용과 결제용 별도 저장소
+
+**향후 계획:** ClickHouse 지원 예정 (vector.yaml에 주석 처리됨)
+
+### 6. 성능 최적화
+
+**6000-8000명의 동시 사용자를 위한:**
+- PostgreSQL 연결 풀링 (최소: 10, 최대: 50)
+- Redis 연결 풀링 (최대: 100)
+- 비동기 로깅 파이프라인 (논블로킹)
+- 가용성을 위한 Fail-open 전략
+- 피크 트래픽을 위한 Kafka 버퍼링
+
+## 📖 문서
+
+### 빠른 링크
+
+- **[문서 인덱스](docs/DOCS.md)** - 전체 문서 가이드
+- **[SSO 서비스 가이드](docs/SSO_SERVICE.md)** - SSO 통합 및 JWT 아키텍처 ⭐ 신규
+- **[팀 관리](docs/TEAM_MANAGEMENT.md)** - 팀 기반 정책 및 권한 ⭐ 신규
+- **[다음 단계](docs/NEXT_STEPS.md)** - 배포 체크리스트 및 프로덕션 설정
+- **[Docker Compose 가이드](docs/DOCKER_COMPOSE_GUIDE.md)** - 로컬 개발 환경 설정
+- **[통합 기능](docs/INTEGRATED_FEATURES.md)** - 기능 문서
+- **[아키텍처 상세](docs/ENTERPRISE_ARCHITECTURE.md)** - 시스템 설계
+- **[성능 가이드](docs/PERFORMANCE.md)** - 최적화 팁
+- **[확장 가이드](docs/SCALING.md)** - 수평 확장
+- **[로그 저장소 비교](docs/LOG_STORAGE_COMPARISON.md)** - Elasticsearch vs ClickHouse 💡 미래 개선
+- **[자원 요구사항](docs/RESOURCE_REQUIREMENTS.md)** - 프로덕션 배포 자원 산출 (96 vCPU, 164GB)
+
+### 주요 명령어
+
+```bash
+# 모든 서비스 시작
+docker-compose up -d
+
+# 로그 보기
+docker-compose logs -f auth-service
+docker-compose logs -f litellm
+
+# 서비스 상태 확인
+curl http://localhost:8000/health
+curl http://localhost:4000/health/liveliness
+
+# Redis 접근
+docker-compose exec redis redis-cli
+
+# PostgreSQL 접근
+docker-compose exec postgres psql -U postgres -d llm_gateway
+
+# 모든 서비스 중지
+docker-compose down
+
+# 볼륨 포함 중지 및 삭제
+docker-compose down -v
+```
+
+## ⚙️ 설정
+
+### 속도 제한 정책
+
+관리자는 웹 UI를 통해 속도 제한을 설정할 수 있습니다:
+
+1. 관리자로 로그인 (역할: `proxy_admin`)
+2. 관리자 패널로 이동
+3. 정책 업데이트:
+   - **일일 토큰 버킷**: 예: 6,000,000 토큰
+   - **RPM 제한**: 예: 분당 12개 요청 (초과 시)
+4. 적용 시점 선택:
+   - **즉시 적용**: 즉각 효과
+   - **자정 예약**: 다음 날 시작 시 적용
+
+### 관리자 작업 (API)
+
+**UC 2.1: 사용자 한도 업데이트 (즉시 효과)**
+```bash
+# 사용자의 일일 한도를 즉시 증가
+curl -X POST http://localhost:8000/admin/users/{user_id}/update-limit \
+  -H "Cookie: session_id=<admin_session>" \
+  -d "daily_limit=10000000"
+
+# 응답: {"message": "✅ 일일 한도가 10,000,000 토큰으로 업데이트되었습니다"}
+# 캐시가 자동으로 무효화됨 - 다음 요청부터 적용!
+```
+
+**UC 2.2: 사용자 차단 (킬 스위치)**
+```bash
+# 악의적인 사용자 즉시 차단
+curl -X POST http://localhost:8000/admin/users/{user_id}/block \
+  -H "Cookie: session_id=<admin_session>" \
+  -d "reason=의심스러운 API 사용 패턴 감지"
+
+# 응답: {"message": "✅ 사용자가 성공적으로 차단되었습니다"}
+# 다음 인증 시도 시 사용자 거부됨
+
+# 사용자 차단 해제
+curl -X POST http://localhost:8000/admin/users/{user_id}/unblock \
+  -H "Cookie: session_id=<admin_session>"
+```
+
+**사용자 캐시 무효화 (정책 강제 새로고침)**
+```bash
+# 수동 DB 변경 후 즉시 정책 새로고침 강제
+curl -X POST http://localhost:8000/admin/users/{user_id}/invalidate-cache \
+  -H "Cookie: session_id=<admin_session>"
+
+# 응답: {
+#   "message": "user123의 캐시가 무효화되었습니다",
+#   "details": {
+#     "policy_cache_deleted": true,
+#     "auth_cache_deleted": 5
+#   }
+# }
+```
+
+### 모니터링 및 분석 (UC 2.3)
+
+**Kibana 대시보드**
+
+http://localhost:5601에서 Kibana에 접속하여 실시간 분석:
+
+1. **인덱스 패턴 생성**
+   - 관리 → 스택 관리 → 인덱스 패턴으로 이동
+   - 패턴 생성: `litellm-logs-*`
+   - 시간 필드 선택: `timestamp`
+
+2. **샘플 쿼리**
+   ```
+   # 토큰 사용량 상위 10명 사용자
+   user_id: * | stats sum(tokens.total) by user_id
+
+   # 부서별 사용량 (team_id 사용 가능 시)
+   team_id: * | stats sum(tokens.total) by team_id
+
+   # 모델 사용량 분석
+   model: * | stats count() by model
+
+   # 시간별 TPS
+   timestamp: [now-24h TO now] | date_histogram field:timestamp interval:1h
+   ```
+
+3. **시각화 예제**
+   - **파이 차트**: 사용자별 토큰 사용량
+   - **선 차트**: 시간별 TPS
+   - **바 차트**: 모델별 비용
+   - **데이터 테이블**: 최근 스로틀된 요청 (rpm_throttled: true)
+
+### SSO 설정 (프로덕션)
+
+**1. JWT 키 페어 생성 (RS256)**
+
+```bash
+# JWT 서명을 위한 RSA 4096비트 키 페어 생성
+bash scripts/generate_jwt_keys.sh
+
+# 다음 파일들이 생성됩니다:
+# - keys/jwt-private.pem (SSO 서비스 전용 - 안전하게 보관!)
+# - keys/jwt-public.pem (Proxy 서비스)
+# - keys/jwks.json (JWKS 형식의 공개 키)
+```
+
+**2. 환경 변수 설정**
+
+`.env` 파일 편집:
+
+```bash
+# SSO 서비스 설정
+SSO_MOCK=false
+SSO_AUTHORIZE_URL=https://your-idp.com/oauth2/authorize
+SSO_TOKEN_URL=https://your-idp.com/oauth2/token
+SSO_USERINFO_URL=https://your-idp.com/oauth2/userinfo
+SSO_CLIENT_ID=your_client_id
+SSO_CLIENT_SECRET=your_client_secret
+
+# JWT 설정 (SSO 서비스)
+JWT_PRIVATE_KEY_FILE=/app/keys/jwt-private.pem
+JWT_JWKS_FILE=/app/keys/jwks.json
+JWT_ALGORITHM=RS256
+JWT_ISSUER=llm-gateway-sso
+JWT_AUDIENCE=llm-gateway-proxy
+
+# JWT 설정 (Proxy 서비스)
+JWT_PUBLIC_KEY_FILE=/app/keys/jwt-public.pem
+# 또는 JWKS 엔드포인트 사용:
+JWT_JWKS_URL=http://auth-service:8000/.well-known/jwks.json
+```
+
+자세한 SSO 통합 가이드는 [docs/SSO_SERVICE.md](docs/SSO_SERVICE.md) 참조
+
+### 모델 설정
+
+`config.yaml`을 편집하여 모델 추가/제거:
+
+```yaml
+model_list:
+  - model_name: claude-3-5-sonnet-20241022
+    litellm_params:
+      model: anthropic/claude-3-5-sonnet-20241022
+      api_key: os.environ/ANTHROPIC_API_KEY
+```
+
+## 🧪 테스트
+
+### API 게이트웨이 테스트
+
+```bash
+# 상태 확인
+curl http://localhost:4000/health/liveliness
+
+# 채팅 완료
+curl -X POST http://localhost:4000/chat/completions \
+  -H "Authorization: Bearer <your-api-key>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "claude-3-5-sonnet-20241022",
+    "messages": [{"role": "user", "content": "안녕하세요!"}],
+    "max_tokens": 50
+  }'
+```
+
+### RPM 스로틀링 테스트
+
+```bash
+# 테스트 스크립트 사용
+python tools/test_local.py
+
+# 또는 수동으로
+# 1. 관리자 패널에서 낮은 일일 한도 설정 (예: 100 토큰)
+# 2. 여러 요청으로 한도 초과
+# 3. 스로틀링 확인 (분당 12개 요청)
+```
+
+### 부하 테스트
+
+```bash
+# Locust를 사용한 부하 테스트 (800 TPS 목표)
+pip install locust
+locust -f tools/locustfile.py --headless -u 800 -r 10 -t 60s --host http://localhost:4000
+```
+
+### 📝 포괄적인 테스트 스위트 (완료) ⭐
+
+**68개 테스트** (Unit 51 + Integration 17) 완벽 구현!
+
+| 테스트 | 개수 | 시간 | 의존성 | 실행 빈도 |
+|--------|------|------|--------|----------|
+| **Unit** | 51 | 0.20초 | 없음 | 매 commit |
+| **Integration** | 17 | 6.8초 | Docker | 필요 시 |
+
+#### ⚡ 빠른 시작
+
+```bash
+# 1. 단위 테스트 (가장 빠름, 항상 실행)
+pytest tests/unit/ -v
+# ✅ 51 passed in 0.20s
+
+# 2. 통합 테스트 (Docker 필요)
+docker-compose -f docker-compose.test.yml up -d postgres-test redis-test
+pytest tests/integration/test_database_integration.py -v
+# ✅ 17 passed in 6.80s (자동 cleanup)
+```
+
+#### 📊 커버리지
+
+**Unit Tests (51개, 0.20초)**:
+- ✅ 인증: JWT, SSO, RBAC, API Keys (13 tests)
+- ✅ Rate Limiting: 토큰/RPM 제한, 정책 (12 tests)
+- ✅ 알고리즘: Redis 키, TTL, 비용 계산 (11 tests)
+- ✅ 프레임워크: Mock, 비동기 (15 tests)
+
+**Integration Tests (17개, 6.8초)**:
+- ✅ PostgreSQL: CRUD, 트랜잭션 (6 tests)
+- ✅ Redis: 캐싱, Rate limiting (11 tests)
+
+#### 📚 문서
+
+- **[tests/TEST_GUIDE.md](tests/TEST_GUIDE.md)** - 📖 완전한 사용 가이드 (필독!)
+- [tests/README.md](tests/README.md) - 빠른 시작
+- [tests/UNIT_TEST_SUMMARY.md](tests/UNIT_TEST_SUMMARY.md) - 단위 테스트 상세
+- [tests/INTEGRATION_TEST_STRATEGY.md](tests/INTEGRATION_TEST_STRATEGY.md) - 통합 테스트 전략
+
+## ☸️ Kubernetes 배포
+
+프로덕션 K8s 배포:
+
+```bash
+# 네임스페이스 및 시크릿 적용
+kubectl apply -f k8s/namespace.yaml
+kubectl apply -f k8s/secrets-example.yaml  # 먼저 편집!
+
+# 데이터베이스 배포
+kubectl apply -f k8s/postgresql.yaml
+kubectl apply -f k8s/redis.yaml
+
+# 서비스 배포
+kubectl apply -f k8s/litellm.yaml
+kubectl apply -f k8s/auth-service.yaml
+
+# 인그레스 설정
+kubectl apply -f k8s/ingress.yaml
+
+# 워밍업 크론 작업 설정
+kubectl apply -f k8s/warmup-cronjob.yaml
+```
+
+## 🔍 모니터링 및 디버깅
+
+### Redis 카운터 확인
+
+```bash
+# 일일 사용량
+redis-cli GET "bucket:user123:20260406"
+
+# RPM 카운터
+redis-cli GET "rpm:user123:202604061530"
+
+# 속도 제한 설정
+redis-cli GET "rate_limit:config"
+```
+
+### PostgreSQL 로그 쿼리
+
+```sql
+-- 사용자별 최근 요청
+SELECT * FROM token_usage_logs
+WHERE user_id = 'user123'
+ORDER BY created_at DESC
+LIMIT 100;
+
+-- RPM 스로틀링 통계
+SELECT
+    DATE(created_at) as date,
+    COUNT(*) as total_requests,
+    COUNT(*) FILTER (WHERE is_throttled = TRUE) as throttled_requests
+FROM token_usage_logs
+WHERE user_id = 'user123'
+GROUP BY DATE(created_at);
+```
+
+## 🛠️ 개발
+
+### 로컬에서 인증 서비스 실행
+
+```bash
+cd auth_service
+
+# 의존성 설치
+pip install -r requirements.txt
+
+# 환경 변수 설정
+export SSO_MOCK=true
+export REDIS_URL=redis://localhost:6379
+export LITELLM_PROXY_URL=http://localhost:4000
+export LITELLM_MASTER_KEY=sk-1234
+
+# 애플리케이션 실행
+python -m auth_service.app
+```
+
+### 콜백 수정
+
+`custom_callback.py` 편집 후:
+
+```bash
+docker-compose restart litellm
+```
+
+### 데이터베이스 스키마 변경
+
+```bash
+# 먼저 백업
+docker-compose exec postgres pg_dump -U postgres llm_gateway > backup.sql
+
+# init_db.sql 수정
+# 그 다음 데이터베이스 재생성
+docker-compose down -v
+docker-compose up -d
+```
+
+## 🐛 문제 해결
+
+### Docker Desktop이 실행되지 않음
+
+```
+오류: 'postgres:15-alpine' 이미지를 가져올 수 없습니다
+```
+
+**해결방법**: Docker Desktop을 시작하고 완전히 초기화될 때까지 기다립니다.
+
+### 인증 서비스가 시작되지 않음
+
+로그 확인:
+```bash
+docker-compose logs auth-service
+```
+
+일반적인 문제:
+- LiteLLM에 접근할 수 없음 (LITELLM_PROXY_URL 확인)
+- Redis에 접근할 수 없음 (REDIS_URL 확인)
+- 환경 변수 누락
+
+### API 키 인증 실패
+
+1. LiteLLM 데이터베이스에 API 키가 있는지 확인
+2. Authorization 헤더 형식 확인: `Bearer <key>`
+3. 인증 서비스 UI를 통해 키가 생성되었는지 확인
+
+### 속도 제한이 작동하지 않음
+
+1. Redis 설정 확인: `redis-cli GET rate_limit:config`
+2. 콜백이 로드되었는지 확인: LiteLLM 로그 확인
+3. 빠르게 트리거하기 위해 낮은 한도로 테스트
+
+## 🔐 보안 고려사항
+
+1. **API 키 저장**: API 키를 저장하기 전에 항상 해시 처리 (SHA-256)
+2. **SQL 인젝션**: 파라미터화된 쿼리 사용 (asyncpg)
+3. **CSRF 보호**: 상태 변경 요청에 대한 Origin 헤더 검증
+4. **세션 보안**: httponly, samesite=lax 쿠키
+5. **TLS**: 프로덕션에서 HTTPS 사용
+6. **환경 변수**: .env를 버전 관리에 커밋하지 말 것
+
+## 📊 데이터베이스 스키마
+
+전체 스키마는 `init_db.sql` 및 `migrations/002_add_team_roles_and_permissions.sql` 참조. 주요 테이블:
+
+- `teams`: `allowed_models`, `allowed_routes`, `policy_id`를 가진 팀 정의
+- `users`: `team_id`, `role` (user/team_admin/sys_admin), API 키 해시를 가진 사용자 계정
+- `usage_policies`: RPM 스로틀링 지원을 포함한 재사용 가능한 한도 정책
+- `agents`: 에이전트별 정책 재정의를 포함한 코딩 에이전트 정의
+- `global_config`: 시스템 전체 설정
+- `token_usage_logs`: 팀 및 에이전트 정보를 포함한 상세 요청 로그
+
+**뷰:**
+- `team_usage_summary`: 팀별 집계된 토큰 사용량
+- `team_user_count`: 팀별 사용자 수
+
+## 🔑 Redis 키 규칙
+
+```
+# 속도 제한
+bucket:{user_id}:{YYYYMMDD}        → 일일 토큰 사용량
+rpm:{user_id}:{YYYYMMDDHHMM}       → 분당 요청 수 카운터
+
+# 세션
+session:{session_id}               → 사용자 세션 데이터
+
+# OAuth
+oauth_state:{state}                → CSRF 보호 토큰
+
+# 속도 제한 설정
+rate_limit:config                  → 현재 활성 정책
+rate_limit:config:pending          → 자정에 예약된 정책
+```
+
+## 🔄 데이터베이스 마이그레이션
+
+데이터베이스 스키마 업데이트 시:
+
+1. **먼저 데이터베이스 백업**:
+```bash
+docker-compose exec postgres pg_dump -U postgres llm_gateway > backup.sql
+```
+
+2. **마이그레이션 파일 검토**:
+```bash
+# migrations 디렉토리 확인
+ls migrations/
+
+# migrations/001_init.sql - 초기 스키마
+# migrations/002_add_team_roles_and_permissions.sql - 팀 관리
+```
+
+3. **마이그레이션 적용**:
+```bash
+# 서비스 중지
+docker-compose down
+
+# 새 데이터베이스로 시작 (개발 환경만!)
+docker-compose up -d postgres
+
+# 수동으로 또는 init 스크립트를 통해 마이그레이션 적용
+docker-compose exec postgres psql -U postgres -d llm_gateway -f /migrations/002_add_team_roles_and_permissions.sql
+```
+
+자세한 마이그레이션 가이드는 [migrations/README.md](migrations/README.md) 참조
+
+## 📄 라이센스
+
+MIT
+
+## 🙋 지원
+
+문제 발생 시:
+- **LiteLLM Proxy**: https://github.com/BerriAI/litellm
+- **프로젝트 이슈**: 프로젝트 저장소에 이슈 등록
+- **문서**: [docs/DOCS.md](docs/DOCS.md) 참조
+
+---
+
+**6000-8000명의 동시 사용자와 800+ TPS 용량을 위해 구축됨** ⚡

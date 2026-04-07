@@ -1,0 +1,186 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: litellm-config
+  namespace: llm-gateway
+data:
+  config.yaml: |
+    model_list:
+      - model_name: "claude-3-5-sonnet-20241022"
+        litellm_params:
+          model: "anthropic/claude-3-5-sonnet-20241022"
+          api_key: "os.environ/ANTHROPIC_API_KEY"
+
+      - model_name: "claude-3-haiku-20240307"
+        litellm_params:
+          model: "anthropic/claude-3-haiku-20240307"
+          api_key: "os.environ/ANTHROPIC_API_KEY"
+
+      - model_name: "gpt-4-turbo-2024-04-09"
+        litellm_params:
+          model: "openai/gpt-4-turbo-2024-04-09"
+          api_key: "os.environ/OPENAI_API_KEY"
+
+      - model_name: "gpt-3.5-turbo-0125"
+        litellm_params:
+          model: "openai/gpt-3.5-turbo-0125"
+          api_key: "os.environ/OPENAI_API_KEY"
+
+    general_settings:
+      master_key: "os.environ/LITELLM_MASTER_KEY"
+      database_url: "os.environ/DATABASE_URL"
+
+    router_settings:
+      routing_strategy: simple-shuffle
+      cooldown_time: 0
+      allowed_fails: 10000
+      num_retries: 0
+
+    litellm_settings:
+      drop_params: true
+      num_retries: 2
+      callbacks: custom_callback_v2_enhanced.proxy_handler_instance
+      success_callback: custom_callback_v2_enhanced.proxy_handler_instance
+      failure_callback: custom_callback_v2_enhanced.proxy_handler_instance
+
+  api.json: |
+    {
+      "enterprise_llm_gateway": {
+        "id": "enterprise_llm_gateway",
+        "name": "Enterprise LLM Gateway",
+        "api": "https://api.company.com/v1",
+        "models": {
+          "claude-3-5-sonnet-20241022": {
+            "name": "Claude 3.5 Sonnet",
+            "provider": "anthropic"
+          },
+          "gpt-4-turbo-2024-04-09": {
+            "name": "GPT-4 Turbo",
+            "provider": "openai"
+          }
+        }
+      }
+    }
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm
+  namespace: llm-gateway
+  labels:
+    app: litellm
+spec:
+  replicas: 3  # Adjust based on load (800+ TPS)
+  selector:
+    matchLabels:
+      app: litellm
+  template:
+    metadata:
+      labels:
+        app: litellm
+    spec:
+      initContainers:
+        - name: wait-for-postgres
+          image: postgres:16-alpine
+          command:
+            - sh
+            - -c
+            - |
+              until pg_isready -h postgres -U llm_gateway; do
+                echo "Waiting for PostgreSQL..."
+                sleep 2
+              done
+              echo "PostgreSQL is ready"
+      containers:
+        - name: litellm
+          image: ghcr.io/berriai/litellm:main-latest
+          # Or use custom image with V2 callback:
+          # image: your-registry/litellm-v2:latest
+          command: ["litellm"]
+          args:
+            - --config
+            - /app/config.yaml
+            - --port
+            - "4000"
+          ports:
+            - containerPort: 4000
+              name: http
+          env:
+            - name: LITELLM_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: litellm-secrets
+                  key: master-key
+            - name: DATABASE_URL
+              value: "postgresql://llm_gateway:changeme@postgres:5432/llm_gateway"
+            - name: REDIS_HOST
+              value: "redis"
+            - name: REDIS_PORT
+              value: "6379"
+            - name: ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: llm-provider-keys
+                  key: anthropic-key
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: llm-provider-keys
+                  key: openai-key
+            # V2 Enhanced settings
+            - name: ENABLE_RPM_THROTTLING
+              value: "true"
+            - name: DEFAULT_RPM_LIMIT
+              value: "12"
+            - name: STORE_MODEL_IN_DB
+              value: "True"
+          volumeMounts:
+            - name: litellm-config
+              mountPath: /app/config.yaml
+              subPath: config.yaml
+            - name: litellm-config
+              mountPath: /app/api.json
+              subPath: api.json
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "500m"
+            limits:
+              memory: "2Gi"
+              cpu: "2000m"
+          readinessProbe:
+            httpGet:
+              path: /health/liveliness
+              port: 4000
+            initialDelaySeconds: 15
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health/liveliness
+              port: 4000
+            initialDelaySeconds: 30
+            periodSeconds: 10
+      volumes:
+        - name: litellm-config
+          configMap:
+            name: litellm-config
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: litellm
+  namespace: llm-gateway
+  labels:
+    app: litellm
+spec:
+  type: ClusterIP
+  selector:
+    app: litellm
+  ports:
+    - port: 4000
+      targetPort: 4000
+      protocol: TCP
+      name: http

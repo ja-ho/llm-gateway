@@ -1,0 +1,95 @@
+# LiteLLM Proxy Server Configuration
+# Usage: litellm --config config.yaml
+
+model_list:
+  # Claude models (Anthropic)
+  - model_name: claude-3-5-sonnet-20241022
+    litellm_params:
+      model: anthropic/claude-3-5-sonnet-20241022
+      api_key: os.environ/ANTHROPIC_API_KEY
+
+  - model_name: claude-3-5-haiku-20241022
+    litellm_params:
+      model: anthropic/claude-3-5-haiku-20241022
+      api_key: os.environ/ANTHROPIC_API_KEY
+
+  - model_name: claude-3-haiku-20240307
+    litellm_params:
+      model: anthropic/claude-3-haiku-20240307
+      api_key: os.environ/ANTHROPIC_API_KEY
+
+  # OpenAI models
+  - model_name: gpt-4o
+    litellm_params:
+      model: openai/gpt-4o
+      api_key: os.environ/OPENAI_API_KEY
+
+  - model_name: gpt-4o-mini
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: os.environ/OPENAI_API_KEY
+
+  # DeepSeek models (cost-effective for coding)
+  - model_name: deepseek-chat
+    litellm_params:
+      model: deepseek/deepseek-chat
+      api_key: os.environ/DEEPSEEK_API_KEY
+
+  - model_name: deepseek-coder
+    litellm_params:
+      model: deepseek/deepseek-coder
+      api_key: os.environ/DEEPSEEK_API_KEY
+
+# Callbacks - Load custom callback with RPM Throttling
+litellm_settings:
+  # Enable custom callback with RPM Throttling support
+  callbacks: ["custom_callback.TokenBucketLimiter"]
+
+  # Success callback (for logging completed requests)
+  success_callback: ["custom_callback.TokenBucketLimiter"]
+
+  # Failure callback (for monitoring failed requests)
+  failure_callback: ["custom_callback.TokenBucketLimiter"]
+
+  # Pre-call hook (for limit validation)
+  # Note: This is automatically called via CustomLogger.async_pre_call_hook
+
+  # Performance settings for high-frequency coding agent requests
+  num_retries: 3
+  request_timeout: 600  # 10 minutes for long context operations
+
+  # Streaming optimization (critical for coding agents)
+  stream: true
+  drop_params: false  # Preserve all parameters for proper tool calling
+
+  # Cache settings
+  cache: true
+  cache_params:
+    type: "redis"
+    host: os.environ/REDIS_HOST
+    port: os.environ/REDIS_PORT
+    ttl: 3600  # 1 hour cache for identical requests
+
+# General settings
+general_settings:
+  # Master key for admin operations (optional)
+  master_key: os.environ/LITELLM_MASTER_KEY
+
+  # Database for internal LiteLLM management (separate from our custom DB)
+  # You can use SQLite for simplicity or PostgreSQL for production
+  database_url: "sqlite:///litellm.db"
+
+  # Proxy server settings
+  proxy_server_url: "http://0.0.0.0:4000"
+
+  # Enable detailed logging
+  set_verbose: true
+
+# Router settings for load balancing (optional)
+router_settings:
+  routing_strategy: "simple-shuffle"  # or "least-busy", "latency-based"
+  num_retries: 3
+  timeout: 600
+
+  # Fallback routing (if enabled in policy)
+  enable_pre_call_checks: true

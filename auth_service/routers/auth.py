@@ -1,0 +1,199 @@
+"""Authentication routes (SSO login/logout)"""
+
+import secrets
+import logging
+from fastapi import APIRouter, Request, Depends, HTTPException, status
+from fastapi.responses import RedirectResponse, HTMLResponse, JSONResponse
+import redis.asyncio as aioredis
+
+from auth_service.config import settings
+from auth_service.services import SessionService, SSOService, LiteLLMClient
+from auth_service.utils import get_redis
+from auth_service.dependencies import get_session_cookie, get_session_service, get_litellm_client
+from auth_service.jwt_generator import get_jwt_generator
+from database import db_manager
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/auth", tags=["authentication"])
+
+
+@router.get("/sso-redirect")
+async def sso_redirect(
+    redis: aioredis.Redis = Depends(get_redis),
+    session_service: SessionService = Depends(get_session_service),
+    litellm_client: LiteLLMClient = Depends(get_litellm_client),
+):
+    """Redirect to SSO login page or auto-login (mock mode)"""
+
+    sso_service = SSOService()
+
+    if sso_service.mock_mode:
+        # Mock SSO: auto-login as test user
+        user_data = sso_service.get_mock_user()
+        user_id = user_data["user_id"]
+
+        # Auto-provision user in database (creates team if needed)
+        await db_manager.auto_provision_user(
+            user_id=user_id,
+            email=user_data["email"],
+            name=user_data["name"],
+            team_name=user_data.get("team_name"),
+            role=user_data.get("role", "user")
+        )
+
+        # Fetch fresh user info from DB (to get team_id)
+        from database_v2 import db_manager
+        db_user = await db_manager.get_user_policy(user_id)
+
+        # Generate enriched JWT
+        jwt_gen = get_jwt_generator()
+        enriched_jwt = jwt_gen.generate_token(
+            user_id=user_id,
+            email=user_data["email"],
+            name=user_data["name"],
+            team_id=str(db_user.get("team_id")) if db_user.get("team_id") else None,
+            team_name=db_user.get("team_name"),
+            role=db_user.get("role", "user"),
+            allowed_models=db_user.get("allowed_models")
+        )
+
+        # Store JWT in session data
+        user_data["jwt"] = enriched_jwt
+
+        # Create session
+        session_id = await session_service.create_session(user_data)
+
+        response = RedirectResponse(url="/dashboard", status_code=status.HTTP_303_SEE_OTHER)
+        response.set_cookie(
+            key="session_id",
+            value=session_id,
+            max_age=settings.session_ttl,
+            httponly=True,
+            samesite="lax",
+        )
+        return response
+
+    # Real SSO: redirect to OIDC authorize endpoint
+    if not settings.sso_authorize_url:
+        raise HTTPException(status_code=500, detail="SSO not configured")
+
+    state = secrets.token_urlsafe(32)
+    # Store state in Redis for CSRF protection
+    await redis.setex(f"oauth_state:{state}", 600, "1")
+
+    auth_url = sso_service.build_authorize_url(state)
+    return RedirectResponse(url=auth_url)
+
+
+@router.get("/callback")
+@router.post("/callback")
+async def sso_callback(
+    code: str = "",
+    state: str = "",
+    redis: aioredis.Redis = Depends(get_redis),
+    session_service: SessionService = Depends(get_session_service),
+    litellm_client: LiteLLMClient = Depends(get_litellm_client),
+):
+    """Handle SSO callback"""
+
+    sso_service = SSOService()
+
+    if sso_service.mock_mode:
+        return RedirectResponse(url="/dashboard")
+
+    # Verify state (CSRF protection)
+    state_valid = await redis.get(f"oauth_state:{state}")
+    if not state_valid:
+        raise HTTPException(status_code=400, detail="Invalid state")
+
+    await redis.delete(f"oauth_state:{state}")
+
+    try:
+        # Exchange code for token
+        tokens = await sso_service.exchange_code_for_token(code)
+
+        # Get user info
+        userinfo = await sso_service.get_user_info(tokens["access_token"])
+
+        # Extract user data (includes team and role from OIDC claims)
+        user_data = sso_service.extract_user_data(userinfo)
+
+        # Auto-provision user in database (creates team if needed, assigns role)
+        user_id = user_data["user_id"]
+        await db_manager.auto_provision_user(
+            user_id=user_id,
+            email=user_data["email"],
+            name=user_data["name"],
+            team_name=user_data.get("team_name"),
+            role=user_data.get("role", "user")
+        )
+
+        # Fetch fresh user info from DB (to get team_id UUID)
+        db_user = await db_manager.get_user_policy(user_id)
+
+        # Generate enriched JWT with team_id and role
+        jwt_gen = get_jwt_generator()
+
+        # Check if external SSO already provided ID token
+        id_token = tokens.get("id_token")
+        if id_token:
+            # Enrich external JWT
+            import jwt as pyjwt
+            external_payload = pyjwt.decode(id_token, options={"verify_signature": False})
+            enriched_jwt = jwt_gen.enrich_external_jwt(
+                external_payload=external_payload,
+                team_id=str(db_user.get("team_id")) if db_user.get("team_id") else None,
+                team_name=db_user.get("team_name"),
+                role=db_user.get("role", "user"),
+                allowed_models=db_user.get("allowed_models")
+            )
+        else:
+            # Generate new JWT
+            enriched_jwt = jwt_gen.generate_token(
+                user_id=user_id,
+                email=user_data["email"],
+                name=user_data["name"],
+                team_id=str(db_user.get("team_id")) if db_user.get("team_id") else None,
+                team_name=db_user.get("team_name"),
+                role=db_user.get("role", "user"),
+                allowed_models=db_user.get("allowed_models")
+            )
+
+        # Store JWT in session data
+        user_data["jwt"] = enriched_jwt
+
+        # Create session
+        session_id = await session_service.create_session(user_data)
+
+        response = RedirectResponse(url="/dashboard", status_code=status.HTTP_303_SEE_OTHER)
+        response.set_cookie(
+            key="session_id",
+            value=session_id,
+            max_age=settings.session_ttl,
+            httponly=True,
+            samesite="lax",
+        )
+        return response
+
+    except Exception as e:
+        logger.error(f"SSO callback error: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail="Authentication failed. Please try again."
+        )
+
+
+@router.get("/logout")
+async def logout(
+    request: Request,
+    session_service: SessionService = Depends(get_session_service),
+):
+    """Logout user"""
+    session_id = get_session_cookie(request)
+    if session_id:
+        await session_service.delete_session(session_id)
+
+    response = RedirectResponse(url="/", status_code=status.HTTP_303_SEE_OTHER)
+    response.delete_cookie("session_id")
+    return response
