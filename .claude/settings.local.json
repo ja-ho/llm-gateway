@@ -20,7 +20,9 @@
       "Bash(git branch:*)",
       "Bash(git remote add:*)",
       "Bash(git add:*)",
-      "Bash(dir /s /b nul)"
+      "Bash(dir /s /b nul)",
+      "Bash(git commit:*)",
+      "Bash(git push:*)"
     ]
   }
 }
