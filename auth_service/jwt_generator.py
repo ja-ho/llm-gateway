@@ -59,7 +59,8 @@ class JWTGenerator:
         team_name: Optional[str] = None,
         role: str = "user",
         allowed_models: Optional[list] = None,
-        custom_claims: Optional[Dict[str, Any]] = None
+        custom_claims: Optional[Dict[str, Any]] = None,
+        expiry_hours: Optional[int] = None
     ) -> str:
         """
         Generate enriched JWT with team and permission info
@@ -73,6 +74,7 @@ class JWTGenerator:
             role: User role (user, team_admin, sys_admin)
             allowed_models: List of allowed models (optional, overrides team policy)
             custom_claims: Additional custom claims
+            expiry_hours: Custom token expiry in hours (overrides default if provided)
 
         Returns:
             Signed JWT string
@@ -84,7 +86,9 @@ class JWTGenerator:
             raise ValueError("JWT private key not loaded. Cannot sign tokens.")
 
         now = datetime.now(timezone.utc)
-        exp = now + timedelta(hours=self.expiry_hours)
+        # Use custom expiry if provided, otherwise use default
+        hours = expiry_hours if expiry_hours is not None else self.expiry_hours
+        exp = now + timedelta(hours=hours)
 
         # Standard claims
         payload = {
@@ -131,7 +135,8 @@ class JWTGenerator:
         team_id: str,
         team_name: str,
         role: str,
-        allowed_models: Optional[list] = None
+        allowed_models: Optional[list] = None,
+        expiry_hours: Optional[int] = None
     ) -> str:
         """
         Re-sign external JWT with enriched claims
@@ -145,6 +150,7 @@ class JWTGenerator:
             team_name: Team name from database
             role: Mapped role from database
             allowed_models: Optional model restrictions
+            expiry_hours: Custom token expiry in hours (overrides default if provided)
 
         Returns:
             Re-signed JWT with enriched claims
@@ -153,7 +159,9 @@ class JWTGenerator:
             raise ValueError("JWT private key not loaded. Cannot sign tokens.")
 
         now = datetime.now(timezone.utc)
-        exp = now + timedelta(hours=self.expiry_hours)
+        # Use custom expiry if provided, otherwise use default
+        hours = expiry_hours if expiry_hours is not None else self.expiry_hours
+        exp = now + timedelta(hours=hours)
 
         # Preserve original claims
         payload = external_payload.copy()

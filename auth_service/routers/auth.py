@@ -46,7 +46,17 @@ async def sso_redirect(
         from database_v2 import db_manager
         db_user = await db_manager.get_user_policy(user_id)
 
-        # Generate enriched JWT
+        # Determine JWT expiry based on role (security-based)
+        role = db_user.get("role", "user")
+        expiry_map = {
+            "sys_admin": 4,      # System admin: 4 hours (more secure)
+            "team_admin": 12,    # Team admin: 12 hours
+            "user": 24,          # Regular user: 24 hours (default)
+            "automation": 720,   # Automation/bot: 30 days
+        }
+        expiry_hours = expiry_map.get(role, 24)
+
+        # Generate enriched JWT with role-based expiry
         jwt_gen = get_jwt_generator()
         enriched_jwt = jwt_gen.generate_token(
             user_id=user_id,
@@ -54,9 +64,12 @@ async def sso_redirect(
             name=user_data["name"],
             team_id=str(db_user.get("team_id")) if db_user.get("team_id") else None,
             team_name=db_user.get("team_name"),
-            role=db_user.get("role", "user"),
-            allowed_models=db_user.get("allowed_models")
+            role=role,
+            allowed_models=db_user.get("allowed_models"),
+            expiry_hours=expiry_hours
         )
+
+        logger.info(f"JWT generated for user={user_id}, role={role}, expiry={expiry_hours}h")
 
         # Store JWT in session data
         user_data["jwt"] = enriched_jwt
@@ -132,6 +145,16 @@ async def sso_callback(
         # Fetch fresh user info from DB (to get team_id UUID)
         db_user = await db_manager.get_user_policy(user_id)
 
+        # Determine JWT expiry based on role (security-based)
+        role = db_user.get("role", "user")
+        expiry_map = {
+            "sys_admin": 4,      # System admin: 4 hours (more secure)
+            "team_admin": 12,    # Team admin: 12 hours
+            "user": 24,          # Regular user: 24 hours (default)
+            "automation": 720,   # Automation/bot: 30 days
+        }
+        expiry_hours = expiry_map.get(role, 24)
+
         # Generate enriched JWT with team_id and role
         jwt_gen = get_jwt_generator()
 
@@ -145,8 +168,9 @@ async def sso_callback(
                 external_payload=external_payload,
                 team_id=str(db_user.get("team_id")) if db_user.get("team_id") else None,
                 team_name=db_user.get("team_name"),
-                role=db_user.get("role", "user"),
-                allowed_models=db_user.get("allowed_models")
+                role=role,
+                allowed_models=db_user.get("allowed_models"),
+                expiry_hours=expiry_hours
             )
         else:
             # Generate new JWT
@@ -156,9 +180,12 @@ async def sso_callback(
                 name=user_data["name"],
                 team_id=str(db_user.get("team_id")) if db_user.get("team_id") else None,
                 team_name=db_user.get("team_name"),
-                role=db_user.get("role", "user"),
-                allowed_models=db_user.get("allowed_models")
+                role=role,
+                allowed_models=db_user.get("allowed_models"),
+                expiry_hours=expiry_hours
             )
+
+        logger.info(f"JWT generated for user={user_id}, role={role}, expiry={expiry_hours}h")
 
         # Store JWT in session data
         user_data["jwt"] = enriched_jwt
