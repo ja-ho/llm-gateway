@@ -99,6 +99,7 @@ llm-gateway/
 │
 ├── docs/                              # 📚 문서
 │   ├── DOCS.md                        # 문서 인덱스
+│   ├── redis-cluster.md               # Redis Cluster 가이드 (10K+ 확장) ⭐
 │   ├── SSO_SERVICE.md                 # SSO 통합 가이드 ⭐
 │   ├── TEAM_MANAGEMENT.md             # 팀 기반 정책 ⭐
 │   ├── USE_CASE_VALIDATION.md         # 사용 사례 검증
@@ -107,7 +108,12 @@ llm-gateway/
 │   ├── INTEGRATED_FEATURES.md         # 기능 문서
 │   ├── ENTERPRISE_ARCHITECTURE.md     # 상세 아키텍처
 │   ├── PERFORMANCE.md                 # 성능 최적화
-│   └── SCALING.md                     # 확장 가이드
+│   ├── SCALING.md                     # 확장 가이드
+│   ├── SSO_CONFIGURATION.md           # SSO 설정 가이드
+│   ├── UC_AGENT_BASED_POLICIES.md     # 에이전트 기반 정책
+│   ├── LOG_STORAGE_COMPARISON.md      # 로그 저장소 비교
+│   ├── RESOURCE_REQUIREMENTS.md       # 리소스 요구사항
+│   └── ANALYTICS_QUERIES.md           # 분석 쿼리 예제
 │
 ├── migrations/                        # 🔄 데이터베이스 마이그레이션
 │   ├── README.md
@@ -121,10 +127,17 @@ llm-gateway/
 │   ├── setup.bat                      # 초기 설정 (Windows)
 │   └── 실행방법.txt                   # 빠른 시작 가이드 (한글)
 │
+├── workers/                           # 🔄 Kafka Workers (비동기 데이터 처리) ⭐
+│   ├── kafka_postgres_worker.py       # Billing worker (Kafka → PostgreSQL)
+│   ├── kafka_clickhouse_worker.py     # Analytics worker (Kafka → ClickHouse)
+│   ├── Dockerfile                     # Worker 컨테이너 이미지
+│   ├── requirements.txt               # Worker 의존성
+│   └── README.md                      # Worker 배포 가이드
+│
 ├── tools/                             # 🛠️ 유틸리티 및 헬퍼 스크립트
 │   ├── hash_api_key.py                # API 키 해시 생성
 │   ├── warmup_cron.py                 # 워밍업 크론 작업 (K8s)
-│   ├── batch_worker.py                # 결제용 Kafka 컨슈머
+│   ├── batch_worker.py                # 결제용 Kafka 컨슈머 (레거시)
 │   ├── test_gateway.py                # 레거시 게이트웨이 테스트
 │   ├── test_local.py                  # 레거시 로컬 테스트
 │   ├── fallback_monitor.py            # Fallback 모니터링 (P1)
@@ -142,14 +155,19 @@ llm-gateway/
 │   │   ├── test_auth_logic.py         # JWT, SSO, RBAC, API keys (13 tests)
 │   │   ├── test_ratelimit_logic.py    # Token limits, RPM, policies (12 tests)
 │   │   ├── test_real_code.py          # 프로덕션 알고리즘 추출 (10 tests)
-│   │   └── test_basic.py              # 프레임워크 검증 (15 tests)
+│   │   ├── test_basic.py              # 프레임워크 검증 (15 tests)
+│   │   ├── test_redis_cluster_unit.py # Redis Cluster 로직 (19 tests) ⭐
+│   │   └── test_workers.py            # Kafka Workers (26 tests) ⭐
 │   │
 │   ├── integration/                   # ⏳ 통합 테스트 (실제 서비스 필요)
 │   │   ├── test_auth_service.py       # Auth service 전체 통합
 │   │   ├── test_custom_callback.py    # Custom callback 통합
+│   │   ├── test_workers_integration.py # Kafka Workers 통합 ⭐
+│   │   ├── test_database_integration.py # Database 연동
 │   │   ├── test_fallback_monitor.py   # Fallback 알림 (P1)
 │   │   ├── test_monthly_cost_report.py # 비용 리포트 (P1)
-│   │   └── test_schedule_api.py       # Time-based 정책 (P2)
+│   │   ├── test_schedule_api.py       # Time-based 정책 (P2)
+│   │   └── test_fullstack_integration.py # Full stack 통합
 │   │
 │   └── e2e/                           # 🚧 E2E 테스트 (전체 플로우)
 │       └── test_complete_flow.py      # SSO → API → Logging
@@ -158,11 +176,17 @@ llm-gateway/
     ├── namespace.yaml
     ├── postgresql.yaml
     ├── redis.yaml
+    ├── redis-cluster.yaml             # Redis Cluster (3 masters + 3 replicas) ⭐
+    ├── deploy-redis-cluster.sh        # Redis Cluster 배포 스크립트 ⭐
+    ├── kafka.yaml                     # Kafka Cluster (Strimzi)
+    ├── workers-deployment.yaml        # Kafka Workers 배포
     ├── litellm.yaml
     ├── auth-service.yaml
     ├── ingress.yaml
     ├── secrets-example.yaml
-    └── warmup-cronjob.yaml
+    ├── workers-secrets.yaml.template
+    ├── warmup-cronjob.yaml
+    └── deploy.sh                      # K8s 배포 스크립트
 ```
 
 ## 🏗️ 아키텍처 개요
@@ -315,11 +339,30 @@ llm-gateway/
 
 **향후 계획:** ClickHouse 지원 예정 (vector.yaml에 주석 처리됨)
 
-### 6. 성능 최적화
+### 6. 성능 최적화 및 확장성
 
-**6000-8000명의 동시 사용자를 위한:**
+**10,000+ 동시 사용자 지원:**
+
+**Redis Cluster (수평 확장)**
+- **6노드 클러스터**: 3 masters + 3 replicas
+- **자동 샤딩**: 16,384 hash slots
+- **고가용성**: 자동 페일오버, PodDisruptionBudget
+- **읽기 확장**: replica에서 읽기 지원
+- **연결 풀**: 600 connections (노드당 100)
+- **Staggered Expiration**: Thundering herd 방지
+- 배포: `./k8s/deploy-redis-cluster.sh deploy && init`
+- 문서: [docs/redis-cluster.md](docs/redis-cluster.md) ⭐
+
+**Kafka Workers (비동기 데이터 처리)**
+- **PostgreSQL Worker**: Billing 데이터 (batch: 100 events)
+- **ClickHouse Worker**: Analytics 데이터 (batch: 1000 events)
+- **이벤트 라우팅**: 7가지 이벤트 타입 처리
+- **수평 확장**: HPA (2-20 replicas)
+- **신뢰성**: Manual offset commit, graceful shutdown
+- 문서: [workers/README.md](workers/README.md) ⭐
+
+**기타 최적화**
 - PostgreSQL 연결 풀링 (최소: 10, 최대: 50)
-- Redis 연결 풀링 (최대: 100)
 - 비동기 로깅 파이프라인 (논블로킹)
 - 가용성을 위한 Fail-open 전략
 - 피크 트래픽을 위한 Kafka 버퍼링
@@ -329,8 +372,10 @@ llm-gateway/
 ### 빠른 링크
 
 - **[문서 인덱스](docs/DOCS.md)** - 전체 문서 가이드
-- **[SSO 서비스 가이드](docs/SSO_SERVICE.md)** - SSO 통합 및 JWT 아키텍처 ⭐ 신규
-- **[팀 관리](docs/TEAM_MANAGEMENT.md)** - 팀 기반 정책 및 권한 ⭐ 신규
+- **[Redis Cluster 가이드](docs/redis-cluster.md)** - 10K+ 사용자 확장 가이드 ⭐ 신규
+- **[Kafka Workers 가이드](workers/README.md)** - 비동기 데이터 처리 ⭐ 신규
+- **[SSO 서비스 가이드](docs/SSO_SERVICE.md)** - SSO 통합 및 JWT 아키텍처
+- **[팀 관리](docs/TEAM_MANAGEMENT.md)** - 팀 기반 정책 및 권한
 - **[다음 단계](docs/NEXT_STEPS.md)** - 배포 체크리스트 및 프로덕션 설정
 - **[Docker Compose 가이드](docs/DOCKER_COMPOSE_GUIDE.md)** - 로컬 개발 환경 설정
 - **[통합 기능](docs/INTEGRATED_FEATURES.md)** - 기능 문서
