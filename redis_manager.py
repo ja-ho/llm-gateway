@@ -1,8 +1,9 @@
 """
 Enterprise Redis Manager for LLM Gateway
-Optimized for 800+ TPS with atomic operations and staggered expiration.
+Supports both Standalone and Cluster modes.
 
 New Features:
+- Redis Cluster support for horizontal scaling
 - SETNX for distributed locking
 - EXPIREAT for precise midnight expiration
 - Staggered expiration to prevent thundering herd
@@ -10,9 +11,10 @@ New Features:
 """
 
 import redis.asyncio as aioredis
+from redis.asyncio.cluster import RedisCluster
 import os
 import hashlib
-from typing import Optional
+from typing import Optional, Union
 from datetime import datetime, timedelta, timezone
 import logging
 
@@ -23,44 +25,93 @@ class EnterpriseRedisManager:
     """
     High-performance Redis manager for enterprise LLM gateway.
 
+    Supports:
+    - Standalone mode (single Redis instance)
+    - Cluster mode (Redis Cluster with sharding)
+
     Key Features:
     1. Atomic operations (SETNX, INCRBY, EXPIREAT)
     2. Staggered expiration (prevent midnight thundering herd)
-    3. Connection pooling (100+ connections)
-    4. Fast timeouts (100ms)
+    3. Connection pooling (500+ connections)
+    4. Fast timeouts (200ms)
+    5. Automatic failover (in cluster mode)
     """
 
     def __init__(self):
-        self.redis: Optional[aioredis.Redis] = None
+        self.redis: Optional[Union[aioredis.Redis, RedisCluster]] = None
+        self.mode: str = os.getenv("REDIS_MODE", "standalone")  # standalone, cluster
 
     async def initialize(self):
         """Initialize Redis connection pool with enterprise settings."""
         try:
-            self.redis = await aioredis.from_url(
-                os.getenv("REDIS_URL", "redis://localhost:6379/0"),
-                encoding="utf-8",
-                decode_responses=True,
-                max_connections=500,  # Increased for 10K users (300 RPS peak)
-                socket_timeout=0.2,  # 200ms timeout (stability for high load)
-                socket_connect_timeout=0.2,
-                socket_keepalive=True,
-                socket_keepalive_options={
-                    1: 1,  # TCP_KEEPIDLE
-                    2: 1,  # TCP_KEEPINTVL
-                    3: 3,  # TCP_KEEPCNT
-                },
-                retry_on_timeout=True,
-                retry_on_error=[aioredis.ConnectionError, aioredis.TimeoutError],
-                health_check_interval=30,
-            )
+            if self.mode == "cluster":
+                await self._initialize_cluster()
+            else:
+                await self._initialize_standalone()
 
             # Test connection
             await self.redis.ping()
-            logger.info("Enterprise Redis connection pool initialized successfully")
+            logger.info(f"Enterprise Redis ({self.mode} mode) connection pool initialized successfully")
 
         except Exception as e:
-            logger.error(f"Failed to initialize Redis pool: {e}")
+            logger.error(f"Failed to initialize Redis pool ({self.mode} mode): {e}")
             raise
+
+    async def _initialize_standalone(self):
+        """Initialize standalone Redis connection."""
+        self.redis = await aioredis.from_url(
+            os.getenv("REDIS_URL", "redis://localhost:6379/0"),
+            encoding="utf-8",
+            decode_responses=True,
+            max_connections=500,  # Increased for 10K users (300 RPS peak)
+            socket_timeout=0.2,  # 200ms timeout (stability for high load)
+            socket_connect_timeout=0.2,
+            socket_keepalive=True,
+            socket_keepalive_options={
+                1: 1,  # TCP_KEEPIDLE
+                2: 1,  # TCP_KEEPINTVL
+                3: 3,  # TCP_KEEPCNT
+            },
+            retry_on_timeout=True,
+            retry_on_error=[aioredis.ConnectionError, aioredis.TimeoutError],
+            health_check_interval=30,
+        )
+        logger.info("Standalone Redis initialized")
+
+    async def _initialize_cluster(self):
+        """Initialize Redis Cluster connection."""
+        from redis.asyncio.cluster import ClusterNode
+
+        # Parse cluster nodes from environment
+        # Format: "host1:port1,host2:port2,host3:port3"
+        cluster_nodes_str = os.getenv("REDIS_CLUSTER_NODES", "redis-cluster:6379")
+        startup_nodes = []
+
+        for node in cluster_nodes_str.split(","):
+            node = node.strip()
+            if ":" in node:
+                host, port = node.split(":")
+                startup_nodes.append(ClusterNode(host, int(port)))
+            else:
+                startup_nodes.append(ClusterNode(node, 6379))
+
+        self.redis = RedisCluster(
+            startup_nodes=startup_nodes,
+            decode_responses=True,
+            require_full_coverage=False,  # Allow operations even if some slots are down
+            max_connections=600,  # Total connections (will be distributed across nodes)
+            socket_timeout=5.0,  # 5 second timeout (increased for cluster initialization)
+            socket_connect_timeout=5.0,  # 5 second connect timeout
+            socket_keepalive=True,
+            socket_keepalive_options={
+                1: 1,  # TCP_KEEPIDLE
+                2: 1,  # TCP_KEEPINTVL
+                3: 3,  # TCP_KEEPCNT
+            },
+            read_from_replicas=True,  # Enable read from replicas for better performance
+            cluster_error_retry_attempts=3,
+        )
+        logger.info(f"Redis Cluster initialized with nodes: {startup_nodes}")
 
     async def close(self):
         """Close Redis connection gracefully."""

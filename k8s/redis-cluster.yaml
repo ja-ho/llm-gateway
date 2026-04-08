@@ -1,0 +1,287 @@
+---
+# ConfigMap for Redis Cluster Configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: redis-cluster-config
+  namespace: llm-gateway
+data:
+  redis.conf: |
+    # Redis Cluster Configuration
+    port 6379
+    cluster-enabled yes
+    cluster-config-file /data/nodes.conf
+    cluster-node-timeout 5000
+
+    # Performance & Memory
+    maxmemory 2gb
+    maxmemory-policy allkeys-lru
+
+    # Persistence (for production data)
+    appendonly yes
+    appendfsync everysec
+
+    # Network
+    tcp-backlog 511
+    timeout 0
+    tcp-keepalive 300
+
+    # Cluster-specific
+    cluster-require-full-coverage no  # Allow reads even if some slots are down
+    cluster-migration-barrier 1
+
+    # Security
+    protected-mode no  # Disabled for cluster internal communication
+
+    # Logging
+    loglevel notice
+
+  update-node.sh: |
+    #!/bin/sh
+    CLUSTER_IPS=""
+    for i in $(seq 0 5); do
+      CLUSTER_IPS="$CLUSTER_IPS redis-cluster-$i.redis-cluster-headless.llm-gateway.svc.cluster.local:6379"
+    done
+    echo "Cluster nodes: $CLUSTER_IPS"
+
+---
+# Headless Service for StatefulSet DNS
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-cluster-headless
+  namespace: llm-gateway
+  labels:
+    app: redis-cluster
+spec:
+  clusterIP: None
+  ports:
+  - port: 6379
+    targetPort: 6379
+    name: client
+  - port: 16379
+    targetPort: 16379
+    name: gossip
+  selector:
+    app: redis-cluster
+
+---
+# Service for Client Access
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-cluster
+  namespace: llm-gateway
+  labels:
+    app: redis-cluster
+spec:
+  type: ClusterIP
+  ports:
+  - port: 6379
+    targetPort: 6379
+    name: client
+  selector:
+    app: redis-cluster
+
+---
+# StatefulSet for Redis Cluster
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis-cluster
+  namespace: llm-gateway
+  labels:
+    app: redis-cluster
+spec:
+  serviceName: redis-cluster-headless
+  replicas: 6  # 3 masters + 3 replicas
+  selector:
+    matchLabels:
+      app: redis-cluster
+  template:
+    metadata:
+      labels:
+        app: redis-cluster
+    spec:
+      affinity:
+        # Anti-affinity to spread pods across nodes
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app
+                  operator: In
+                  values:
+                  - redis-cluster
+              topologyKey: kubernetes.io/hostname
+
+      containers:
+      - name: redis
+        image: redis:7-alpine
+        command:
+          - redis-server
+          - /conf/redis.conf
+        ports:
+        - containerPort: 6379
+          name: client
+        - containerPort: 16379
+          name: gossip
+
+        env:
+        - name: POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+
+        volumeMounts:
+        - name: conf
+          mountPath: /conf
+          readOnly: false
+        - name: data
+          mountPath: /data
+          readOnly: false
+
+        resources:
+          requests:
+            memory: "1Gi"
+            cpu: "500m"
+          limits:
+            memory: "2Gi"
+            cpu: "1000m"
+
+        livenessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - redis-cli -h $(hostname) ping
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - redis-cli -h $(hostname) ping
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+
+      volumes:
+      - name: conf
+        configMap:
+          name: redis-cluster-config
+          defaultMode: 0755
+
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: [ "ReadWriteOnce" ]
+      resources:
+        requests:
+          storage: 10Gi
+      # storageClassName: fast-ssd  # Uncomment and set your storage class
+
+---
+# PodDisruptionBudget for High Availability
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: redis-cluster-pdb
+  namespace: llm-gateway
+spec:
+  minAvailable: 4  # At least 4 nodes must be available (2 masters + 2 replicas)
+  selector:
+    matchLabels:
+      app: redis-cluster
+
+---
+# Job to Initialize Redis Cluster
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: redis-cluster-init
+  namespace: llm-gateway
+spec:
+  ttlSecondsAfterFinished: 100
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+      - name: redis-cluster-init
+        image: redis:7-alpine
+        command:
+        - /bin/sh
+        - -c
+        - |
+          set -e
+          echo "Waiting for Redis pods to be ready..."
+          sleep 30
+
+          # Build cluster node list
+          CLUSTER_NODES=""
+          for i in 0 1 2 3 4 5; do
+            CLUSTER_NODES="$CLUSTER_NODES redis-cluster-$i.redis-cluster-headless.llm-gateway.svc.cluster.local:6379"
+          done
+
+          echo "Creating Redis Cluster with nodes: $CLUSTER_NODES"
+
+          # Create cluster (3 masters + 3 replicas)
+          redis-cli --cluster create $CLUSTER_NODES \
+            --cluster-replicas 1 \
+            --cluster-yes
+
+          echo "Redis Cluster initialized successfully!"
+
+          # Verify cluster
+          redis-cli -h redis-cluster-0.redis-cluster-headless.llm-gateway.svc.cluster.local cluster info
+          redis-cli -h redis-cluster-0.redis-cluster-headless.llm-gateway.svc.cluster.local cluster nodes
+
+---
+# HorizontalPodAutoscaler (Optional - for read replicas scaling)
+# Note: Redis Cluster doesn't support HPA directly, but you can scale read replicas
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: redis-cluster-hpa
+  namespace: llm-gateway
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: StatefulSet
+    name: redis-cluster
+  minReplicas: 6
+  maxReplicas: 9  # 3 masters + up to 6 replicas
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 300
+      policies:
+      - type: Pods
+        value: 1
+        periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 600
+      policies:
+      - type: Pods
+        value: 1
+        periodSeconds: 300

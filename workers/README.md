@@ -293,6 +293,75 @@ BATCH_SIZE=10  # Smaller batches
 # Single worker per consumer group
 ```
 
+## Redis Configuration
+
+The LLM Gateway uses Redis for rate limiting and caching. Redis can be deployed in two modes:
+
+### Standalone Mode (Default)
+
+For development and small deployments:
+
+```bash
+# Environment variables
+REDIS_MODE=standalone
+REDIS_URL=redis://localhost:6379/0
+```
+
+### Cluster Mode (Production)
+
+For high availability and horizontal scaling (10K+ users):
+
+```bash
+# Environment variables
+REDIS_MODE=cluster
+REDIS_CLUSTER_NODES=redis-cluster:6379
+# Or specify multiple nodes:
+# REDIS_CLUSTER_NODES=redis-0:6379,redis-1:6379,redis-2:6379
+```
+
+**Features**:
+- 3 master nodes + 3 replica nodes
+- Automatic sharding across 16,384 hash slots
+- 600 total connections (100 per node)
+- Read from replicas for better performance
+- Automatic failover
+
+**Deployment**:
+
+See detailed documentation in `docs/redis-cluster.md` for:
+- Kubernetes deployment instructions
+- Cluster initialization
+- Monitoring and operations
+- Troubleshooting guide
+- Performance tuning
+
+Quick start:
+```bash
+# Deploy Redis Cluster to Kubernetes
+./k8s/deploy-redis-cluster.sh deploy
+
+# Initialize cluster
+./k8s/deploy-redis-cluster.sh init
+
+# Verify status
+./k8s/deploy-redis-cluster.sh status
+
+# Test cluster
+./k8s/deploy-redis-cluster.sh test
+```
+
+**Testing**:
+
+```bash
+# Unit tests (verify cluster logic without actual cluster)
+pytest tests/unit/test_redis_cluster_unit.py -v
+
+# Integration testing (in Kubernetes)
+./k8s/deploy-redis-cluster.sh deploy
+./k8s/deploy-redis-cluster.sh init
+./k8s/deploy-redis-cluster.sh test
+```
+
 ## Dependencies
 
 See `requirements.txt`:
