@@ -26,6 +26,7 @@ class SSOService:
         """Get mock user for development"""
         return {
             "user_id": "mock.user",
+            "username": "mock.user",
             "email": "mock@company.com",
             "name": "Mock User",
             "role": "proxy_admin",  # Changed to admin for testing
@@ -143,10 +144,13 @@ class SSOService:
             userinfo: Raw userinfo response from SSO
 
         Returns:
-            Normalized user data (user_id, email, name, team_name, role)
+            Normalized user data (user_id, username, email, name, team_name, role)
         """
         # Extract basic user info
-        user_id = userinfo.get("preferred_username", userinfo.get("sub"))
+        # sub: Unique identifier (required by OIDC)
+        # preferred_username: Human-readable username (optional but common)
+        user_id = userinfo.get("sub")
+        username = userinfo.get("preferred_username", user_id)  # Fallback to sub if no username
         email = userinfo.get("email", "")
         name = userinfo.get("name", "")
 
@@ -177,10 +181,11 @@ class SSOService:
         elif any(r in ["team-admin", "team_admin", "manager"] for r in roles):
             role = "team_admin"
 
-        logger.info(f"Extracted SSO user data: {user_id}, team={team_name}, role={role}")
+        logger.info(f"Extracted SSO user data: {user_id} (username={username}), team={team_name}, role={role}")
 
         return {
             "user_id": user_id,
+            "username": username,
             "email": email,
             "name": name,
             "team_name": team_name,

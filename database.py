@@ -1005,7 +1005,8 @@ class EnterpriseDatabaseManager:
         email: str,
         name: str,
         team_name: Optional[str] = None,
-        role: str = "user"
+        role: str = "user",
+        username: Optional[str] = None
     ) -> bool:
         """
         Auto-provision user from SSO login.
@@ -1014,11 +1015,12 @@ class EnterpriseDatabaseManager:
         If team doesn't exist, creates it with default policy.
 
         Args:
-            user_id: User identifier (employee ID from SSO)
+            user_id: User identifier (sub from SSO - unique ID)
             email: User email
             name: User display name
             team_name: Team name from SSO claims
             role: User role (user, team_admin, sys_admin)
+            username: Username from SSO (preferred_username - human-readable)
 
         Returns:
             True if provisioned successfully
@@ -1060,17 +1062,19 @@ class EnterpriseDatabaseManager:
                 )
 
                 if existing_user:
-                    # Update existing user
+                    # Update existing user (including username in case it changed)
                     await conn.execute(
                         """
                         UPDATE users
-                        SET email = $1,
-                            name = $2,
-                            team_id = $3,
-                            role = $4,
+                        SET username = $1,
+                            email = $2,
+                            name = $3,
+                            team_id = $4,
+                            role = $5,
                             updated_at = CURRENT_TIMESTAMP
-                        WHERE id = $5
+                        WHERE id = $6
                         """,
+                        username or user_id,  # Use username if provided, fallback to user_id
                         email,
                         name,
                         team_id,
@@ -1078,7 +1082,7 @@ class EnterpriseDatabaseManager:
                         user_id,
                         timeout=1.0
                     )
-                    logger.info(f"Updated SSO user: {user_id} → team={team_name}, role={role}")
+                    logger.info(f"Updated SSO user: {user_id} (username={username}) → team={team_name}, role={role}")
                 else:
                     # Create new user with temporary API key hash (will be replaced when user generates API key)
                     import hashlib
@@ -1090,7 +1094,7 @@ class EnterpriseDatabaseManager:
                         VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
                         """,
                         user_id,
-                        user_id,  # username = user_id for SSO users
+                        username or user_id,  # Use username if provided, fallback to user_id
                         email,
                         name,
                         team_id,
@@ -1098,7 +1102,7 @@ class EnterpriseDatabaseManager:
                         temp_api_key_hash,
                         timeout=1.0
                     )
-                    logger.info(f"Created SSO user: {user_id} → team={team_name}, role={role}")
+                    logger.info(f"Created SSO user: {user_id} (username={username}) → team={team_name}, role={role}")
 
                 return True
 

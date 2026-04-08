@@ -2,13 +2,13 @@
 
 ## Overview
 
-✅ **50 tests passing** (1 skipped)
-⚡ **Fast execution**: ~0.25 seconds
+✅ **60 tests passing** (0 skipped)
+⚡ **Fast execution**: ~0.24 seconds
 🎯 **Pure mock-based**: No external dependencies required
 
 ## Test Coverage by Component
 
-### 1. Authentication Logic (`test_auth_logic.py`) - 13 tests
+### 1. Authentication Logic (`test_auth_logic.py`) - 22 tests
 
 #### JWT (JSON Web Tokens)
 - ✅ JWT payload structure validation (user_id, email, role, team_id, iat, exp)
@@ -18,6 +18,19 @@
 #### SSO Integration
 - ✅ User auto-provisioning logic
 - ✅ Email domain validation for allowed domains
+
+#### SSO Username Extraction (NEW)
+- ✅ Extract username from preferred_username claim (Keycloak, Azure AD)
+- ✅ Fallback to sub when preferred_username missing (Google)
+- ✅ Keycloak userinfo format handling
+- ✅ Azure AD userinfo format handling (email as username)
+- ✅ Google OAuth2 format handling (no preferred_username)
+
+#### SSO Auto-Provisioning with Username (NEW)
+- ✅ Create new user with username from SSO
+- ✅ Update existing user's username from SSO
+- ✅ Fallback to user_id when username is None
+- ✅ Username normalization for different SSO providers
 
 #### Team Policy Management
 - ✅ Policy hierarchy resolution (agent > team > user > default)

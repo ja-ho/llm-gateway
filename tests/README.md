@@ -4,13 +4,13 @@
 
 ## ⚡ 빠른 시작
 
-### Unit Tests (0.20초, 의존성 없음)
+### Unit Tests (0.24초, 의존성 없음)
 
 ```bash
 pytest tests/unit/ -v
 ```
 
-**결과**: ✅ 51 passed in 0.20s
+**결과**: ✅ 60 passed in 0.24s
 
 ### Integration Tests (6.8초, Docker 필요)
 
@@ -30,8 +30,8 @@ pytest tests/integration/test_database_integration.py -v
 
 ```
 tests/
-├── unit/                    # ✅ 51 tests (0.20s) - Mock 기반
-│   ├── test_auth_logic.py          # JWT, SSO, RBAC (13)
+├── unit/                    # ✅ 60 tests (0.24s) - Mock 기반
+│   ├── test_auth_logic.py          # JWT, SSO, RBAC, Username (22)
 │   ├── test_ratelimit_logic.py     # Rate limiting (12)
 │   ├── test_real_code.py           # 알고리즘 검증 (11)
 │   └── test_basic.py               # 프레임워크 (15)
@@ -85,7 +85,7 @@ pytest tests/integration/test_database_integration.py -v
 
 | 컴포넌트 | Unit Tests | Integration Tests |
 |---------|-----------|-------------------|
-| **인증 (JWT, SSO, RBAC)** | 13 tests | - |
+| **인증 (JWT, SSO, RBAC, Username)** | 22 tests | - |
 | **Rate Limiting** | 12 tests | 4 tests |
 | **정책 관리** | - | - |
 | **PostgreSQL** | - | 6 tests |
@@ -93,7 +93,7 @@ pytest tests/integration/test_database_integration.py -v
 | **프레임워크** | 15 tests | - |
 | **프로덕션 알고리즘** | 11 tests | - |
 
-**총**: 51 unit + 17 integration = **68 tests**
+**총**: 60 unit + 17 integration = **77 tests**
 
 ---
 
@@ -119,7 +119,7 @@ docker-compose -f docker-compose.test.yml down -v
 
 ## ✅ 현재 상태
 
-- ✅ **Unit Tests**: 51/51 passed (100%) ⭐
+- ✅ **Unit Tests**: 60/60 passed (100%) ⭐
 - ✅ **Integration Tests**: 17/17 passed (100%)
 - ✅ **자동 Cleanup**: 테스트 후 Docker 서비스 자동 정리
 - ✅ **문서화**: 완벽한 가이드 및 전략 문서

@@ -570,8 +570,8 @@ pytest tests/integration/test_database_integration.py -v
 
 #### 📊 커버리지
 
-**Unit Tests (51개, 0.20초)**:
-- ✅ 인증: JWT, SSO, RBAC, API Keys (13 tests)
+**Unit Tests (60개, 0.24초)**:
+- ✅ 인증: JWT, SSO, RBAC, API Keys, Username (22 tests)
 - ✅ Rate Limiting: 토큰/RPM 제한, 정책 (12 tests)
 - ✅ 알고리즘: Redis 키, TTL, 비용 계산 (11 tests)
 - ✅ 프레임워크: Mock, 비동기 (15 tests)
@@ -579,6 +579,8 @@ pytest tests/integration/test_database_integration.py -v
 **Integration Tests (17개, 6.8초)**:
 - ✅ PostgreSQL: CRUD, 트랜잭션 (6 tests)
 - ✅ Redis: 캐싱, Rate limiting (11 tests)
+
+**Total: 77 tests (100% passing)**
 
 #### 📚 문서
 

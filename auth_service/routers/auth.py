@@ -39,7 +39,8 @@ async def sso_redirect(
             email=user_data["email"],
             name=user_data["name"],
             team_name=user_data.get("team_name"),
-            role=user_data.get("role", "user")
+            role=user_data.get("role", "user"),
+            username=user_data.get("username", user_id)
         )
 
         # Fetch fresh user info from DB (to get team_id)
@@ -139,7 +140,8 @@ async def sso_callback(
             email=user_data["email"],
             name=user_data["name"],
             team_name=user_data.get("team_name"),
-            role=user_data.get("role", "user")
+            role=user_data.get("role", "user"),
+            username=user_data.get("username", user_id)
         )
 
         # Fetch fresh user info from DB (to get team_id UUID)

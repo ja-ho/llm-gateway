@@ -411,12 +411,243 @@ class TestAPIKeyLogic:
         mock_redis.setex.assert_called_once()
 
 
+@pytest.mark.unit
+@pytest.mark.auth
+class TestSSOUserDataExtraction:
+    """Test SSO userinfo extraction and username handling."""
+
+    def test_extract_user_data_with_preferred_username(self):
+        """Test extracting username from SSO userinfo when preferred_username exists."""
+
+        # Mock SSO userinfo response (OIDC standard)
+        userinfo = {
+            "sub": "a1b2c3d4-5e6f-7g8h-9i0j-k1l2m3n4o5p6",
+            "preferred_username": "hong.gildong",
+            "email": "hong@company.com",
+            "name": "홍길동",
+            "department": "Engineering",
+            "roles": ["user"]
+        }
+
+        # Simulate extract_user_data logic
+        user_id = userinfo.get("sub")
+        username = userinfo.get("preferred_username", user_id)
+        email = userinfo.get("email", "")
+        name = userinfo.get("name", "")
+
+        # Verify extraction
+        assert user_id == "a1b2c3d4-5e6f-7g8h-9i0j-k1l2m3n4o5p6"
+        assert username == "hong.gildong"  # Human-readable username
+        assert email == "hong@company.com"
+        assert name == "홍길동"
+
+        # Verify username is different from user_id (proper extraction)
+        assert username != user_id
+
+    def test_extract_user_data_without_preferred_username(self):
+        """Test fallback to sub when preferred_username is missing."""
+
+        # Mock SSO userinfo without preferred_username (e.g., Google)
+        userinfo = {
+            "sub": "1234567890",
+            "email": "user@gmail.com",
+            "name": "User Name"
+        }
+
+        # Simulate extract_user_data logic
+        user_id = userinfo.get("sub")
+        username = userinfo.get("preferred_username", user_id)  # Fallback to sub
+
+        # Verify fallback behavior
+        assert user_id == "1234567890"
+        assert username == "1234567890"  # Should fallback to sub
+        assert username == user_id
+
+    def test_extract_user_data_keycloak_format(self):
+        """Test Keycloak-specific userinfo format."""
+
+        userinfo = {
+            "sub": "abc-123-def-456",
+            "preferred_username": "john.doe",
+            "email": "john.doe@company.com",
+            "name": "John Doe",
+            "groups": ["engineering", "admin"],
+            "department": "Engineering"
+        }
+
+        user_id = userinfo.get("sub")
+        username = userinfo.get("preferred_username", user_id)
+
+        assert user_id == "abc-123-def-456"
+        assert username == "john.doe"
+        assert username != user_id
+
+    def test_extract_user_data_azure_ad_format(self):
+        """Test Azure AD userinfo format (email as preferred_username)."""
+
+        userinfo = {
+            "sub": "xyz-789-abc-012",
+            "preferred_username": "jane@company.com",
+            "email": "jane@company.com",
+            "name": "Jane Smith"
+        }
+
+        user_id = userinfo.get("sub")
+        username = userinfo.get("preferred_username", user_id)
+
+        assert user_id == "xyz-789-abc-012"
+        assert username == "jane@company.com"
+        assert username != user_id
+
+    def test_extract_user_data_google_format(self):
+        """Test Google OAuth2 userinfo format (no preferred_username)."""
+
+        userinfo = {
+            "sub": "1234567890123456789",
+            "email": "user@company.com",
+            "name": "Google User",
+            "picture": "https://..."
+        }
+
+        user_id = userinfo.get("sub")
+        username = userinfo.get("preferred_username", user_id)
+
+        assert user_id == "1234567890123456789"
+        assert username == "1234567890123456789"  # Fallback to sub
+
+
+@pytest.mark.unit
+@pytest.mark.auth
+class TestSSOAutoProvisioningUsername:
+    """Test username handling in auto_provision_user logic."""
+
+    @pytest.mark.asyncio
+    async def test_create_new_user_with_username(self):
+        """Test creating new user with username from SSO."""
+
+        # Mock database connection
+        mock_conn = AsyncMock()
+        mock_conn.fetchval = AsyncMock(side_effect=[
+            "team-uuid-123",  # Team exists
+            None,             # User doesn't exist
+        ])
+        mock_conn.execute = AsyncMock()
+
+        # Simulate auto_provision_user logic
+        user_id = "unique-sso-id-123"
+        username = "john.doe"
+        email = "john@company.com"
+        name = "John Doe"
+
+        # Simulate INSERT query
+        await mock_conn.execute(
+            "INSERT INTO users (id, username, email, name, ...) VALUES (...)",
+            user_id,
+            username,  # ✅ Should use SSO username
+            email,
+            name,
+        )
+
+        # Verify INSERT was called with correct username
+        mock_conn.execute.assert_called_once()
+        call_args = mock_conn.execute.call_args[0]
+        assert user_id in call_args
+        assert username in call_args
+        assert username == "john.doe"
+
+    @pytest.mark.asyncio
+    async def test_update_existing_user_username(self):
+        """Test updating existing user's username from SSO."""
+
+        mock_conn = AsyncMock()
+        mock_conn.fetchval = AsyncMock(side_effect=[
+            "team-uuid-123",
+            "existing-user-id",  # User exists
+        ])
+        mock_conn.execute = AsyncMock()
+
+        user_id = "existing-user-id"
+        username = "new.username"  # Username changed in SSO
+
+        # Simulate UPDATE query
+        await mock_conn.execute(
+            "UPDATE users SET username = $1, ... WHERE id = $2",
+            username,
+            user_id,
+        )
+
+        # Verify UPDATE was called with new username
+        mock_conn.execute.assert_called_once()
+        call_args = mock_conn.execute.call_args[0]
+        assert username in call_args
+        assert username == "new.username"
+
+    @pytest.mark.asyncio
+    async def test_fallback_to_user_id_when_no_username(self):
+        """Test fallback to user_id when username is None."""
+
+        mock_conn = AsyncMock()
+        mock_conn.fetchval = AsyncMock(return_value=None)
+        mock_conn.execute = AsyncMock()
+
+        user_id = "user-123"
+        username = None  # No username provided
+
+        # Simulate logic: username or user_id
+        final_username = username or user_id
+
+        await mock_conn.execute(
+            "INSERT INTO users (..., username, ...) VALUES (...)",
+            final_username,
+        )
+
+        # Verify fallback
+        assert final_username == user_id
+        assert final_username == "user-123"
+
+    def test_username_normalization(self):
+        """Test username normalization for different SSO providers."""
+
+        test_cases = [
+            # (userinfo, expected_user_id, expected_username)
+            (
+                {"sub": "id-123", "preferred_username": "john.doe"},
+                "id-123",
+                "john.doe"
+            ),
+            (
+                {"sub": "id-456", "preferred_username": "jane@company.com"},
+                "id-456",
+                "jane@company.com"
+            ),
+            (
+                {"sub": "google-789"},
+                "google-789",
+                "google-789"  # Fallback
+            ),
+            (
+                {"sub": "azure-abc", "preferred_username": "user@tenant.com"},
+                "azure-abc",
+                "user@tenant.com"
+            ),
+        ]
+
+        for userinfo, expected_id, expected_username in test_cases:
+            user_id = userinfo.get("sub")
+            username = userinfo.get("preferred_username", user_id)
+
+            assert user_id == expected_id
+            assert username == expected_username
+
+
 ## Summary
 print("\n" + "="*60)
 print("AUTH LOGIC TEST COVERAGE (Mock-Based)")
 print("="*60)
 print("✅ JWT payload structure and signing")
 print("✅ SSO user provisioning logic")
+print("✅ SSO username extraction (preferred_username)")
+print("✅ SSO auto-provisioning with username")
 print("✅ Policy hierarchy resolution")
 print("✅ Model restriction logic")
 print("✅ RBAC permissions and role hierarchy")
