@@ -53,8 +53,9 @@ transforms:
         abort
       }
 
-      # Only process LLM usage events
-      if .event_type != "llm_usage" && .event_type != "llm_failure" {
+      # Process multiple event types (LLM usage + analytics/audit events)
+      valid_events = ["llm_usage", "llm_failure", "session_event", "api_request", "tool_permission", "tool_execution", "code_modification", "git_activity"]
+      if !contains(valid_events, .event_type) {
         abort
       }
 
@@ -94,6 +95,22 @@ transforms:
     condition: |
       # Exclude test users
       !includes(["test_user", "demo_user"], .user_id)
+
+  # Route events by type for ClickHouse
+  route_by_event_type:
+    type: route
+    inputs:
+      - filter
+    route:
+      llm_usage: '.event_type == "llm_usage"'
+      session_event: '.event_type == "session_event"'
+      api_request: '.event_type == "api_request"'
+      tool_permission: '.event_type == "tool_permission"'
+      tool_execution: '.event_type == "tool_execution"'
+      code_modification: '.event_type == "code_modification"'
+      git_activity: '.event_type == "git_activity"'
+      audit_events: '.event_type == "tool_permission" || .event_type == "tool_execution" || .event_type == "api_request"'
+      code_activity: '.event_type == "code_modification" || .event_type == "git_activity"'
 
 # ============================================================================
 # Sinks: Kafka, ClickHouse, PostgreSQL
@@ -159,40 +176,79 @@ sinks:
       max_size: 5368709120  # 5GB disk buffer
       when_full: block
 
-  # Future: ClickHouse (when implemented)
-  # clickhouse_analytics:
-  #   type: clickhouse
-  #   inputs:
-  #     - filter
-  #   endpoint: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}"
-  #   database: llm_gateway
-  #   table: token_usage_logs
-  #
-  #   # High-performance batch insert
-  #   batch:
-  #     max_events: 10000   # Batch 10k events
-  #     timeout_secs: 10    # Or every 10 seconds
-  #
-  #   # Encoding
-  #   encoding:
-  #     codec: json
-  #
-  #   # ClickHouse table schema (future):
-  #   # CREATE TABLE llm_gateway.token_usage_logs (
-  #   #     timestamp DateTime64(3),
-  #   #     event_type String,
-  #   #     user_id String,
-  #   #     model String,
-  #   #     prompt_tokens UInt32,
-  #   #     completion_tokens UInt32,
-  #   #     total_tokens UInt32,
-  #   #     latency_ms UInt32,
-  #   #     estimated_cost Float64,
-  #   #     date Date,
-  #   #     hour UInt8
-  #   # ) ENGINE = MergeTree()
-  #   # PARTITION BY toYYYYMM(date)
-  #   # ORDER BY (date, user_id, timestamp);
+  # ClickHouse Sinks (by event type)
+
+  # LLM Usage Logs
+  clickhouse_llm_usage:
+    type: clickhouse
+    inputs:
+      - route_by_event_type.llm_usage
+    endpoint: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}"
+    database: llm_gateway
+    table: llm_usage_logs
+    batch:
+      max_events: 10000
+      timeout_secs: 10
+    encoding:
+      codec: json
+    buffer:
+      type: disk
+      max_size: 2147483648  # 2GB
+      when_full: block
+
+  # Session Events
+  clickhouse_session_events:
+    type: clickhouse
+    inputs:
+      - route_by_event_type.session_event
+    endpoint: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}"
+    database: llm_gateway
+    table: session_events
+    batch:
+      max_events: 5000
+      timeout_secs: 10
+    encoding:
+      codec: json
+    buffer:
+      type: disk
+      max_size: 1073741824  # 1GB
+      when_full: block
+
+  # Audit Events (combined: tool_permission, tool_execution, api_request)
+  clickhouse_audit_events:
+    type: clickhouse
+    inputs:
+      - route_by_event_type.audit_events
+    endpoint: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}"
+    database: llm_gateway
+    table: audit_events
+    batch:
+      max_events: 10000
+      timeout_secs: 10
+    encoding:
+      codec: json
+    buffer:
+      type: disk
+      max_size: 2147483648  # 2GB
+      when_full: block
+
+  # Code Activity (combined: code_modification, git_activity)
+  clickhouse_code_activity:
+    type: clickhouse
+    inputs:
+      - route_by_event_type.code_activity
+    endpoint: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}"
+    database: llm_gateway
+    table: code_activity
+    batch:
+      max_events: 5000
+      timeout_secs: 15
+    encoding:
+      codec: json
+    buffer:
+      type: disk
+      max_size: 1073741824  # 1GB
+      when_full: block
 
   # Tertiary: File backup (debugging & disaster recovery)
   file_backup:

@@ -19,9 +19,10 @@ import sys
 import asyncio
 import os
 import jwt
+import uuid
 from typing import Any, Dict, Literal, Optional
 from datetime import datetime, timedelta, timezone
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from litellm.integrations.custom_logger import CustomLogger
 
 # Import managers
@@ -120,6 +121,27 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             data["metadata"]["_auth_method"] = auth_method
             data["metadata"]["_api_key_hash"] = self._hash_key(api_key)
             data["metadata"]["_request_timestamp"] = datetime.now(timezone.utc).isoformat()
+
+            # Extract client information from headers (for analytics)
+            # Note: These are typically provided by LiteLLM proxy or should be injected
+            # by the calling service. We extract from litellm_params if available.
+            litellm_params = data.get("litellm_params", {})
+            proxy_server_request = litellm_params.get("proxy_server_request")
+
+            if proxy_server_request:
+                # Extract from FastAPI Request object
+                headers = getattr(proxy_server_request, "headers", {})
+                data["metadata"]["_user_agent"] = headers.get("user-agent", "unknown")
+                data["metadata"]["_ip_address"] = getattr(proxy_server_request, "client", {}).get("host", "unknown") if hasattr(proxy_server_request, "client") else "unknown"
+            else:
+                # Fallback defaults
+                data["metadata"]["_user_agent"] = "unknown"
+                data["metadata"]["_ip_address"] = "unknown"
+
+            # Generate or retrieve session ID
+            client_fingerprint = self._extract_client_fingerprint(data)
+            session_id = await self._get_or_create_session(user_id, client_fingerprint)
+            data["metadata"]["_session_id"] = session_id
 
             # Step 2: Rate Limiting - Check daily usage
             today = datetime.now(timezone.utc).strftime("%Y%m%d")
@@ -334,6 +356,16 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                     "total": total_tokens,
                 },
                 latency_ms=int((end_time - start_time) * 1000),
+                metadata=metadata,
+            )
+
+            # Step 3: Emit API request audit event (for analytics)
+            await self._emit_api_request_audit(
+                user_id=user_id,
+                kwargs=kwargs,
+                response_obj=response_obj,
+                start_time=start_time,
+                end_time=end_time,
                 metadata=metadata,
             )
 
@@ -871,11 +903,275 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 "team_id": metadata.get("_team_id"),
                 "team_name": metadata.get("_team_name"),
                 "role": metadata.get("_role"),
+                # Session info (for session analytics)
+                "session_id": metadata.get("_session_id"),
             },
         }
 
         # Print to stdout (Vector will capture)
         print(json.dumps(log_entry), file=sys.stdout, flush=True)
+
+    # ========================================================================
+    # Analytics & Audit Event Emission (NEW)
+    # ========================================================================
+
+    def _generate_session_id(self, user_id: str, client_fingerprint: str) -> str:
+        """
+        Generate session ID from user_id and client fingerprint.
+
+        Format: sess_{user_id_hash}_{timestamp}_{random}
+        """
+        user_hash = hashlib.md5(user_id.encode()).hexdigest()[:8]
+        fingerprint_hash = hashlib.md5(client_fingerprint.encode()).hexdigest()[:8]
+        timestamp = int(datetime.now(timezone.utc).timestamp())
+        random_part = uuid.uuid4().hex[:6]
+
+        return f"sess_{user_hash}_{fingerprint_hash}_{timestamp}_{random_part}"
+
+    def _extract_client_fingerprint(self, data: Dict[str, Any]) -> str:
+        """
+        Extract client fingerprint from request metadata.
+
+        Uses: User-Agent, IP address, and other headers
+        """
+        metadata = data.get("metadata", {})
+
+        # Extract client information
+        user_agent = metadata.get("_user_agent", "unknown")
+        ip_address = metadata.get("_ip_address", "unknown")
+
+        # Create fingerprint
+        fingerprint_data = f"{user_agent}|{ip_address}"
+        return hashlib.md5(fingerprint_data.encode()).hexdigest()
+
+    async def _get_or_create_session(self, user_id: str, client_fingerprint: str) -> str:
+        """
+        Get existing session ID or create new one.
+
+        Session stored in Redis with 24-hour expiry.
+        """
+        session_key = f"session:{user_id}:{client_fingerprint}"
+
+        # Try to get existing session
+        session_id = await redis_manager.redis.get(session_key)
+
+        if session_id:
+            # Extend session TTL
+            await redis_manager.redis.expire(session_key, 86400)  # 24 hours
+            return session_id.decode() if isinstance(session_id, bytes) else session_id
+
+        # Create new session
+        session_id = self._generate_session_id(user_id, client_fingerprint)
+        await redis_manager.redis.setex(session_key, 86400, session_id)
+
+        # Emit session_start event
+        await self._emit_session_event(
+            session_id=session_id,
+            user_id=user_id,
+            action="session_start",
+            metadata={"client_fingerprint": client_fingerprint}
+        )
+
+        return session_id
+
+    async def _emit_session_event(
+        self,
+        session_id: str,
+        user_id: str,
+        action: str,  # session_start, session_end, session_heartbeat
+        metadata: Optional[Dict[str, Any]] = None
+    ):
+        """Emit session tracking event."""
+        log_entry = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event_type": "session_event",
+            "session_id": session_id,
+            "user_id": user_id,
+            "action": action,
+            "metadata": metadata or {}
+        }
+        print(json.dumps(log_entry), file=sys.stdout, flush=True)
+
+    async def _emit_api_request_event(
+        self,
+        user_id: str,
+        endpoint: str,
+        method: str,
+        status_code: int,
+        latency_ms: int,
+        metadata: Optional[Dict[str, Any]] = None
+    ):
+        """Emit API request audit event."""
+        log_entry = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event_type": "api_request",
+            "user_id": user_id,
+            "endpoint": endpoint,
+            "method": method,
+            "status_code": status_code,
+            "latency_ms": latency_ms,
+            "metadata": metadata or {}
+        }
+        print(json.dumps(log_entry), file=sys.stdout, flush=True)
+
+    async def _emit_tool_permission_event(
+        self,
+        user_id: str,
+        tool_name: str,
+        decision: str,  # allowed, denied
+        reason: str,
+        metadata: Optional[Dict[str, Any]] = None
+    ):
+        """Emit tool permission decision audit event."""
+        log_entry = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event_type": "tool_permission",
+            "user_id": user_id,
+            "tool_name": tool_name,
+            "decision": decision,
+            "reason": reason,
+            "metadata": metadata or {}
+        }
+        print(json.dumps(log_entry), file=sys.stdout, flush=True)
+
+    async def _emit_tool_execution_event(
+        self,
+        user_id: str,
+        tool_name: str,
+        status: str,  # success, failure, timeout
+        execution_time_ms: int,
+        metadata: Optional[Dict[str, Any]] = None
+    ):
+        """Emit tool execution result audit event."""
+        log_entry = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event_type": "tool_execution",
+            "user_id": user_id,
+            "tool_name": tool_name,
+            "status": status,
+            "execution_time_ms": execution_time_ms,
+            "metadata": metadata or {}
+        }
+        print(json.dumps(log_entry), file=sys.stdout, flush=True)
+
+    async def _emit_code_modification_event(
+        self,
+        user_id: str,
+        session_id: str,
+        action: str,  # code_generated, code_edited, code_deleted
+        lines_added: int,
+        lines_removed: int,
+        metadata: Optional[Dict[str, Any]] = None
+    ):
+        """Emit code modification tracking event."""
+        log_entry = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event_type": "code_modification",
+            "user_id": user_id,
+            "session_id": session_id,
+            "action": action,
+            "metadata": {
+                "lines_added": lines_added,
+                "lines_removed": lines_removed,
+                "lines_modified": metadata.get("lines_modified", 0) if metadata else 0,
+                "files_changed": metadata.get("files_changed", 0) if metadata else 0,
+                **(metadata or {})
+            }
+        }
+        print(json.dumps(log_entry), file=sys.stdout, flush=True)
+
+    async def _emit_git_activity_event(
+        self,
+        user_id: str,
+        session_id: str,
+        action: str,  # commit, pr_created, pr_merged
+        metadata: Optional[Dict[str, Any]] = None
+    ):
+        """Emit git activity tracking event."""
+        log_entry = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event_type": "git_activity",
+            "user_id": user_id,
+            "session_id": session_id,
+            "action": action,
+            "metadata": metadata or {}
+        }
+        print(json.dumps(log_entry), file=sys.stdout, flush=True)
+
+    async def _emit_api_request_audit(
+        self,
+        user_id: str,
+        kwargs: Dict[str, Any],
+        response_obj: Any,
+        start_time: float,
+        end_time: float,
+        metadata: Dict[str, Any]
+    ):
+        """
+        Emit detailed API request audit event.
+
+        Captures: endpoint, method, status, prompt/response lengths, etc.
+        """
+        # Calculate prompt length
+        prompt_length_chars = 0
+        prompt_message_count = 0
+        messages = kwargs.get("messages", [])
+
+        if isinstance(messages, list):
+            prompt_message_count = len(messages)
+            for msg in messages:
+                if isinstance(msg, dict) and "content" in msg:
+                    content = msg["content"]
+                    if isinstance(content, str):
+                        prompt_length_chars += len(content)
+                    elif isinstance(content, list):
+                        # Handle multimodal content
+                        for item in content:
+                            if isinstance(item, dict) and item.get("type") == "text":
+                                prompt_length_chars += len(item.get("text", ""))
+
+        # Calculate response length
+        response_length_chars = 0
+        if hasattr(response_obj, "choices") and response_obj.choices:
+            for choice in response_obj.choices:
+                if hasattr(choice, "message") and hasattr(choice.message, "content"):
+                    content = choice.message.content
+                    if isinstance(content, str):
+                        response_length_chars += len(content)
+
+        # Determine endpoint (default to /v1/chat/completions for LiteLLM)
+        endpoint = kwargs.get("endpoint", "/v1/chat/completions")
+        call_type = kwargs.get("call_type", "completion")
+
+        if call_type == "embeddings":
+            endpoint = "/v1/embeddings"
+        elif call_type == "image_generation":
+            endpoint = "/v1/images/generations"
+
+        # Build audit metadata
+        audit_metadata = {
+            "team_id": metadata.get("_team_id"),
+            "team_name": metadata.get("_team_name"),
+            "role": metadata.get("_role"),
+            "session_id": metadata.get("_session_id"),
+            "model": kwargs.get("model", ""),
+            "prompt_length_chars": prompt_length_chars,
+            "prompt_message_count": prompt_message_count,
+            "response_length_chars": response_length_chars,
+            "user_agent": metadata.get("_user_agent"),
+            "ip_address": metadata.get("_ip_address"),
+            "auth_method": metadata.get("_auth_method"),
+        }
+
+        # Emit API request event
+        await self._emit_api_request_event(
+            user_id=user_id,
+            endpoint=endpoint,
+            method="POST",
+            status_code=200,  # Success case only (errors handled separately)
+            latency_ms=int((end_time - start_time) * 1000),
+            metadata=audit_metadata
+        )
 
 
 # Singleton instance
