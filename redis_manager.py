@@ -40,9 +40,9 @@ class EnterpriseRedisManager:
                 os.getenv("REDIS_URL", "redis://localhost:6379/0"),
                 encoding="utf-8",
                 decode_responses=True,
-                max_connections=200,  # Increased for 800+ TPS
-                socket_timeout=0.1,  # 100ms timeout (fail fast)
-                socket_connect_timeout=0.1,
+                max_connections=500,  # Increased for 10K users (300 RPS peak)
+                socket_timeout=0.2,  # 200ms timeout (stability for high load)
+                socket_connect_timeout=0.2,
                 socket_keepalive=True,
                 socket_keepalive_options={
                     1: 1,  # TCP_KEEPIDLE

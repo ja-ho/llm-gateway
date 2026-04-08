@@ -40,12 +40,12 @@ class EnterpriseDatabaseManager:
                 database=os.getenv("POSTGRES_DB", "llm_gateway"),
                 user=os.getenv("POSTGRES_USER", "postgres"),
                 password=os.getenv("POSTGRES_PASSWORD", ""),
-                # Optimized for Cold Start burst reads
-                min_size=10,  # Always warm connections ready
-                max_size=50,  # Handle Cold Start bursts (e.g., midnight rollover)
+                # Optimized for 10K users Cold Start burst reads
+                min_size=20,  # Always warm connections ready (increased for 10K users)
+                max_size=150,  # Handle Cold Start bursts (e.g., midnight rollover, 100+ concurrent)
                 max_queries=50000,
                 max_inactive_connection_lifetime=300,
-                command_timeout=0.1,  # 100ms timeout (critical for non-blocking)
+                command_timeout=0.15,  # 150ms timeout (stability for high load)
             )
             logger.info("Enterprise PostgreSQL pool initialized (Cold Start optimized)")
         except Exception as e:
@@ -97,7 +97,7 @@ class EnterpriseDatabaseManager:
                     user_id,
                     start_of_day,
                     end_of_day,
-                    timeout=0.1  # 100ms timeout
+                    timeout=0.15  # 150ms timeout (stability for 10K users)
                 )
 
                 logger.info(
@@ -161,7 +161,7 @@ class EnterpriseDatabaseManager:
                     WHERE u.id = $1
                     """,
                     user_id,
-                    timeout=0.1  # 100ms timeout
+                    timeout=0.15  # 150ms timeout (stability for 10K users)
                 )
 
                 if row:
@@ -220,7 +220,7 @@ class EnterpriseDatabaseManager:
                       AND u.is_active = TRUE
                     """,
                     api_key_hash,
-                    timeout=0.1  # 100ms timeout
+                    timeout=0.15  # 150ms timeout (stability for 10K users)
                 )
 
                 return dict(row) if row else None
@@ -547,7 +547,7 @@ class EnterpriseDatabaseManager:
                     WHERE id = $1
                     """,
                     team_id,
-                    timeout=0.1
+                    timeout=0.15  # 150ms timeout (stability for 10K users)
                 )
                 return dict(row) if row else None
 
@@ -1217,7 +1217,7 @@ class EnterpriseDatabaseManager:
                     WHERE id = $1
                     """,
                     policy_id,
-                    timeout=0.1
+                    timeout=0.15  # 150ms timeout (stability for 10K users)
                 )
                 return dict(row) if row else None
 

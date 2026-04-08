@@ -60,9 +60,9 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
         super().__init__()
         self.initialized = False
 
-        # Performance tuning
-        self.redis_timeout = 0.1  # 100ms timeout for Redis operations
-        self.db_timeout = 0.1     # 100ms timeout for PostgreSQL (Cold Start only)
+        # Performance tuning (optimized for 10K users)
+        self.redis_timeout = 0.2  # 200ms timeout for Redis operations (stability for high load)
+        self.db_timeout = 0.15    # 150ms timeout for PostgreSQL (Cold Start only)
         self.cold_start_lock_ttl = 5  # 5 seconds lock for Cold Start initialization
 
         # RPM throttling config
