@@ -1,0 +1,275 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: llm-gateway
+---
+# PostgreSQL Billing Worker Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres-billing-worker
+  namespace: llm-gateway
+  labels:
+    app: postgres-billing-worker
+    component: worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: postgres-billing-worker
+  template:
+    metadata:
+      labels:
+        app: postgres-billing-worker
+        component: worker
+    spec:
+      containers:
+      - name: worker
+        image: ghcr.io/<org>/<repo>-workers:latest
+        imagePullPolicy: Always
+        command: ["python", "-u", "kafka_postgres_worker.py"]
+        env:
+        # Kafka Configuration
+        - name: KAFKA_BROKERS
+          valueFrom:
+            configMapKeyRef:
+              name: worker-config
+              key: kafka.brokers
+        - name: KAFKA_TOPIC
+          value: "litellm-logs"
+        - name: KAFKA_GROUP_ID
+          value: "postgres-billing-worker"
+
+        # PostgreSQL Configuration
+        - name: POSTGRES_HOST
+          valueFrom:
+            configMapKeyRef:
+              name: worker-config
+              key: postgres.host
+        - name: POSTGRES_PORT
+          value: "5432"
+        - name: POSTGRES_DB
+          valueFrom:
+            configMapKeyRef:
+              name: worker-config
+              key: postgres.database
+        - name: POSTGRES_USER
+          valueFrom:
+            secretKeyRef:
+              name: postgres-credentials
+              key: username
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres-credentials
+              key: password
+
+        # Worker Settings
+        - name: BATCH_SIZE
+          value: "100"
+
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "100m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+
+        livenessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - "import sys; sys.exit(0)"
+          initialDelaySeconds: 30
+          periodSeconds: 30
+
+        readinessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - "import sys; sys.exit(0)"
+          initialDelaySeconds: 10
+          periodSeconds: 10
+
+      restartPolicy: Always
+---
+# ClickHouse Analytics Worker Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: clickhouse-analytics-worker
+  namespace: llm-gateway
+  labels:
+    app: clickhouse-analytics-worker
+    component: worker
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: clickhouse-analytics-worker
+  template:
+    metadata:
+      labels:
+        app: clickhouse-analytics-worker
+        component: worker
+    spec:
+      containers:
+      - name: worker
+        image: ghcr.io/<org>/<repo>-workers:latest
+        imagePullPolicy: Always
+        command: ["python", "-u", "kafka_clickhouse_worker.py"]
+        env:
+        # Kafka Configuration
+        - name: KAFKA_BROKERS
+          valueFrom:
+            configMapKeyRef:
+              name: worker-config
+              key: kafka.brokers
+        - name: KAFKA_TOPIC
+          value: "litellm-logs"
+        - name: KAFKA_GROUP_ID
+          value: "clickhouse-analytics-worker"
+
+        # ClickHouse Configuration
+        - name: CLICKHOUSE_URL
+          valueFrom:
+            configMapKeyRef:
+              name: worker-config
+              key: clickhouse.url
+        - name: CLICKHOUSE_DB
+          value: "llm_gateway"
+        - name: CLICKHOUSE_USER
+          valueFrom:
+            secretKeyRef:
+              name: clickhouse-credentials
+              key: username
+        - name: CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: clickhouse-credentials
+              key: password
+
+        # Worker Settings
+        - name: BATCH_SIZE
+          value: "1000"
+
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "200m"
+          limits:
+            memory: "1Gi"
+            cpu: "1000m"
+
+        livenessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - "import sys; sys.exit(0)"
+          initialDelaySeconds: 30
+          periodSeconds: 30
+
+        readinessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - "import sys; sys.exit(0)"
+          initialDelaySeconds: 10
+          periodSeconds: 10
+
+      restartPolicy: Always
+---
+# ConfigMap for Worker Configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: worker-config
+  namespace: llm-gateway
+data:
+  kafka.brokers: "kafka-service:9092"
+  postgres.host: "postgres-service"
+  postgres.database: "llm_gateway"
+  clickhouse.url: "http://clickhouse-service:8123"
+---
+# HorizontalPodAutoscaler for PostgreSQL Billing Worker
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: postgres-billing-worker-hpa
+  namespace: llm-gateway
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: postgres-billing-worker
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
+---
+# HorizontalPodAutoscaler for ClickHouse Analytics Worker
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: clickhouse-analytics-worker-hpa
+  namespace: llm-gateway
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: clickhouse-analytics-worker
+  minReplicas: 3
+  maxReplicas: 20
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
+---
+# PodDisruptionBudget for PostgreSQL Billing Worker
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: postgres-billing-worker-pdb
+  namespace: llm-gateway
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: postgres-billing-worker
+---
+# PodDisruptionBudget for ClickHouse Analytics Worker
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: clickhouse-analytics-worker-pdb
+  namespace: llm-gateway
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: clickhouse-analytics-worker

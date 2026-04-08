@@ -370,6 +370,114 @@ services:
     networks:
       - llm-gateway
 
+  # ClickHouse (OLAP Database for Analytics)
+  clickhouse:
+    image: clickhouse/clickhouse-server:23.12-alpine
+    container_name: llm-gateway-clickhouse
+    ports:
+      - "8123:8123"  # HTTP interface
+      - "9000:9000"  # Native protocol
+    environment:
+      - CLICKHOUSE_DB=llm_gateway
+      - CLICKHOUSE_USER=default
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:-}
+      - CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ./clickhouse/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - llm-gateway
+
+  # Vector (Log Collection & Routing)
+  vector:
+    image: timberio/vector:0.34.0-alpine
+    container_name: llm-gateway-vector
+    command: ["--config", "/etc/vector/vector.yaml"]
+    volumes:
+      - ./vector.yaml:/etc/vector/vector.yaml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      - VECTOR_LOG=info
+      - KAFKA_BROKERS=kafka:9092
+      - CLICKHOUSE_URL=http://clickhouse:8123
+      - CLICKHOUSE_DB=llm_gateway
+    depends_on:
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - llm-gateway
+
+  # PostgreSQL Billing Worker (Kafka → PostgreSQL)
+  postgres-billing-worker:
+    build:
+      context: ./workers
+      dockerfile: Dockerfile
+    container_name: llm-gateway-postgres-billing-worker
+    command: ["python", "-u", "kafka_postgres_worker.py"]
+    environment:
+      # Kafka
+      - KAFKA_BROKERS=kafka:9092
+      - KAFKA_TOPIC=litellm-logs
+      - KAFKA_GROUP_ID=postgres-billing-worker
+      # PostgreSQL
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=llm_gateway
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}
+      # Worker settings
+      - BATCH_SIZE=100
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - llm-gateway
+
+  # ClickHouse Analytics Worker (Kafka → ClickHouse)
+  clickhouse-analytics-worker:
+    build:
+      context: ./workers
+      dockerfile: Dockerfile
+    container_name: llm-gateway-clickhouse-analytics-worker
+    command: ["python", "-u", "kafka_clickhouse_worker.py"]
+    environment:
+      # Kafka
+      - KAFKA_BROKERS=kafka:9092
+      - KAFKA_TOPIC=litellm-logs
+      - KAFKA_GROUP_ID=clickhouse-analytics-worker
+      # ClickHouse
+      - CLICKHOUSE_URL=http://clickhouse:8123
+      - CLICKHOUSE_DB=llm_gateway
+      - CLICKHOUSE_USER=default
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:-}
+      # Worker settings
+      - BATCH_SIZE=1000
+    depends_on:
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - llm-gateway
+
 networks:
   llm-gateway:
     driver: bridge
@@ -388,4 +496,6 @@ volumes:
   kafka_data:
     driver: local
   elasticsearch_data:
+    driver: local
+  clickhouse_data:
     driver: local

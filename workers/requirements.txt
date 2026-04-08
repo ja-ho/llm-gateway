@@ -1,0 +1,9 @@
+# Kafka Client
+kafka-python==2.0.2
+
+# Database Clients
+asyncpg==0.29.0
+httpx==0.26.0
+
+# Logging & Monitoring
+python-json-logger==2.0.7
