@@ -1,6 +1,10 @@
 # 엔터프라이즈 LLM 게이트웨이
 
-6000-8000명의 동시 사용자를 위한 JWT + Device Flow 인증, 토큰 사용량 제어, RPM 스로틀링을 갖춘 프로덕션 환경용 LLM 게이트웨이입니다. Kafka + Elasticsearch를 활용한 비동기 로깅 파이프라인을 지원합니다. 코딩 에이전트 클라이언트(Roo Code, Cline, Claude Code, Continue)에 최적화되어 있습니다.
+[![CI](https://github.com/hooni/llm-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/hooni/llm-gateway/actions/workflows/ci.yml)
+[![CD](https://github.com/hooni/llm-gateway/actions/workflows/cd.yml/badge.svg)](https://github.com/hooni/llm-gateway/actions/workflows/cd.yml)
+[![Security](https://github.com/hooni/llm-gateway/actions/workflows/security.yml/badge.svg)](https://github.com/hooni/llm-gateway/actions/workflows/security.yml)
+
+**10,000명 동시 사용자 지원** - JWT + Device Flow 인증, 토큰 사용량 제어, RPM 스로틀링을 갖춘 프로덕션 환경용 LLM 게이트웨이입니다. Kafka + Elasticsearch를 활용한 비동기 로깅 파이프라인을 지원합니다. 코딩 에이전트 클라이언트(Roo Code, Cline, Claude Code, Continue)에 최적화되어 있습니다.
 
 ## 🚀 빠른 시작
 
