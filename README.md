@@ -4,7 +4,7 @@
 [![CD](https://github.com/hooni/llm-gateway/actions/workflows/cd.yml/badge.svg)](https://github.com/hooni/llm-gateway/actions/workflows/cd.yml)
 [![Security](https://github.com/hooni/llm-gateway/actions/workflows/security.yml/badge.svg)](https://github.com/hooni/llm-gateway/actions/workflows/security.yml)
 
-**10,000명 동시 사용자 지원** - JWT + Device Flow 인증, 토큰 사용량 제어, RPM 스로틀링을 갖춘 프로덕션 환경용 LLM 게이트웨이입니다. Kafka + Elasticsearch를 활용한 비동기 로깅 파이프라인을 지원합니다. 코딩 에이전트 클라이언트(Roo Code, Cline, Claude Code, Continue)에 최적화되어 있습니다.
+**10,000명 동시 사용자 지원** - JWT + Device Flow 인증, 토큰 사용량 제어, RPM 스로틀링을 갖춘 프로덕션 환경용 LLM 게이트웨이입니다. Kafka + ClickHouse를 활용한 비동기 로깅 파이프라인을 지원합니다. 코딩 에이전트 클라이언트(Roo Code, Cline, Claude Code, Continue)에 최적화되어 있습니다.
 
 ## 🚀 빠른 시작
 
@@ -37,7 +37,7 @@ docker-compose up -d
 - **LiteLLM Proxy** (포트 4000) - JWT/API Key 검증을 통한 LLM 게이트웨이
 - **Vector** (사이드카) - LiteLLM 로그 수집
 - **Kafka** (포트 9092/9093) - 비동기 로깅을 위한 메시지 큐
-- **Elasticsearch** (포트 9200) - 프롬프트 포함 전체 로그 저장
+- **ClickHouse** (포트 8123, 9000) - 프롬프트 포함 전체 로그 저장 (OLAP)
 - **Batch Worker** - PostgreSQL에 결제 메타데이터를 기록하는 Kafka 컨슈머
 - **Monitoring Worker** - Fallback 알림 및 월간 비용 리포트 생성 (P1)
 
@@ -245,7 +245,7 @@ llm-gateway/
           ┌──────────────┘       └──────────────┐
           ▼                                     ▼
     ┌──────────────┐                   ┌──────────────┐
-    │Elasticsearch │                   │ PostgreSQL   │
+    │ ClickHouse   │                   │ PostgreSQL   │
     │   (분석)     │                   │   (결제)     │
     └──────────────┘                   └──────────────┘
 ```
@@ -323,21 +323,19 @@ llm-gateway/
 
 ### 5. 비동기 로깅 파이프라인
 
-**아키텍처: LiteLLM → Vector → Kafka → Elasticsearch + PostgreSQL**
+**아키텍처: LiteLLM → Kafka → ClickHouse + PostgreSQL**
 
-- **LiteLLM**: stdout에만 JSON 로그 출력 (DB I/O 없음)
-- **Vector**: 사이드카로 로그 수집, Kafka로 전달
+- **LiteLLM**: Kafka에 직접 JSON 로그 전송 (DB I/O 없음)
 - **Kafka**: 800 TPS를 위한 12개 파티션의 메시지 큐
-- **Elasticsearch**: 프롬프트 포함 전체 로그 저장 (분석용)
-- **Batch Worker**: Kafka 소비, PostgreSQL에 메타데이터 기록 (결제용)
+- **ClickHouse Worker**: 프롬프트 포함 전체 로그 저장 (분석용, batch: 1000)
+- **PostgreSQL Worker**: Kafka 소비, PostgreSQL에 메타데이터 기록 (결제용, batch: 100)
 
 **장점:**
 - LiteLLM 프록시에서 I/O 오버헤드 제로
 - Kafka 버퍼링을 통한 백프레셔 처리
-- Elasticsearch로 전문 검색
-- 분석용과 결제용 별도 저장소
-
-**향후 계획:** ClickHouse 지원 예정 (vector.yaml에 주석 처리됨)
+- ClickHouse OLAP으로 고속 분석 쿼리
+- 분석용(ClickHouse)과 결제용(PostgreSQL) 별도 저장소
+- 수평 확장 가능한 Worker 아키텍처
 
 ### 6. 성능 최적화 및 확장성
 
@@ -382,7 +380,7 @@ llm-gateway/
 - **[아키텍처 상세](docs/ENTERPRISE_ARCHITECTURE.md)** - 시스템 설계
 - **[성능 가이드](docs/PERFORMANCE.md)** - 최적화 팁
 - **[확장 가이드](docs/SCALING.md)** - 수평 확장
-- **[로그 저장소 비교](docs/LOG_STORAGE_COMPARISON.md)** - Elasticsearch vs ClickHouse 💡 미래 개선
+- **[로그 저장소 비교](docs/LOG_STORAGE_COMPARISON.md)** - ClickHouse를 사용하는 이유
 - **[자원 요구사항](docs/RESOURCE_REQUIREMENTS.md)** - 프로덕션 배포 자원 산출 (96 vCPU, 164GB)
 
 ### 주요 명령어
