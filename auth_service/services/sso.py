@@ -34,26 +34,49 @@ class SSOService:
 
     def build_authorize_url(self, state: str) -> str:
         """
-        Build SSO authorization URL
+        Build SSO authorization URL with configurable parameters
 
         Args:
             state: CSRF protection state token
 
         Returns:
             Authorization URL for redirect
+
+        Note:
+            All parameters are configurable via environment variables:
+            - SSO_RESPONSE_TYPE (default: "code")
+            - SSO_SCOPE (default: "openid email profile")
+            - SSO_PROMPT (optional: none, login, consent, select_account)
+            - SSO_ACCESS_TYPE (optional: offline for refresh_token)
+            - SSO_ADDITIONAL_PARAMS (optional: JSON string for custom params)
         """
         if not self.authorize_url:
             raise ValueError("SSO authorize URL not configured")
 
+        # Required parameters
         params = {
             "client_id": self.client_id,
             "redirect_uri": self.redirect_uri,
-            "response_type": "code",
-            "scope": "openid email profile",
+            "response_type": settings.sso_response_type,
+            "scope": settings.sso_scope,
             "state": state,
         }
 
-        query = "&".join(f"{k}={v}" for k, v in params.items())
+        # Optional parameters (only add if configured)
+        if settings.sso_prompt:
+            params["prompt"] = settings.sso_prompt
+
+        if settings.sso_access_type:
+            params["access_type"] = settings.sso_access_type
+
+        # Additional custom parameters (from JSON config)
+        additional_params = settings.get_sso_additional_params()
+        if additional_params:
+            params.update(additional_params)
+
+        # URL encode and build query string
+        from urllib.parse import urlencode
+        query = urlencode(params)
         return f"{self.authorize_url}?{query}"
 
     async def exchange_code_for_token(self, code: str) -> Dict[str, Any]:

@@ -26,6 +26,13 @@ class Settings(BaseSettings):
     sso_client_id: Optional[str] = Field(default=None, env="SSO_CLIENT_ID")
     sso_client_secret: Optional[str] = Field(default=None, env="SSO_CLIENT_SECRET")
 
+    # SSO Request Parameters (OIDC)
+    sso_response_type: str = Field(default="code", env="SSO_RESPONSE_TYPE")
+    sso_scope: str = Field(default="openid email profile", env="SSO_SCOPE")
+    sso_prompt: Optional[str] = Field(default=None, env="SSO_PROMPT")  # none, login, consent, select_account
+    sso_access_type: Optional[str] = Field(default=None, env="SSO_ACCESS_TYPE")  # offline (for refresh_token)
+    sso_additional_params: Optional[str] = Field(default=None, env="SSO_ADDITIONAL_PARAMS")  # JSON format
+
     # Redis
     redis_url: str = Field(default="redis://localhost:6379", env="REDIS_URL")
 
@@ -61,13 +68,28 @@ class Settings(BaseSettings):
 
     @property
     def sso_redirect_uri(self) -> str:
-        """SSO redirect URI"""
+        """SSO redirect URI (callback endpoint)"""
         return f"{self.auth_service_url}/auth/callback"
+
+    @property
+    def sso_logout_redirect_uri(self) -> str:
+        """SSO logout redirect URI"""
+        return f"{self.auth_service_url}/auth/logout"
 
     @property
     def litellm_public_url_resolved(self) -> str:
         """Resolved public URL for LiteLLM"""
         return self.litellm_public_url or self.litellm_proxy_url
+
+    def get_sso_additional_params(self) -> dict:
+        """Parse additional SSO parameters from JSON string"""
+        if not self.sso_additional_params:
+            return {}
+        try:
+            import json
+            return json.loads(self.sso_additional_params)
+        except Exception:
+            return {}
 
     def validate_sso_config(self) -> bool:
         """Validate SSO configuration for production"""
