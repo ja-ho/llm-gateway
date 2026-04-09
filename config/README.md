@@ -256,6 +256,90 @@ python config/build_config.py  # Config 재생성
 docker-compose restart litellm  # 재시작
 ```
 
+### OpenAI Compatible 프로바이더 추가
+
+많은 LLM 프로바이더와 서버들이 OpenAI Compatible API를 제공합니다 (Ollama, vLLM, Together AI, LocalAI 등).
+
+**방법 1: 템플릿 사용 (추천)**
+
+1. **템플릿 복사:**
+   ```bash
+   cp config/providers/openai-compatible.yaml.template config/providers/ollama.yaml
+   ```
+
+2. **설정 수정:**
+   ```yaml
+   # config/providers/ollama.yaml
+   provider:
+     name: ollama
+     display_name: "Ollama"
+     api_key_env: OLLAMA_API_KEY  # "none" if no auth needed
+
+   models:
+     - model_name: llama3.1-8b
+       litellm_params:
+         model: openai/llama3.1:8b           # openai/ 프리픽스 필수
+         api_base: http://localhost:11434/v1  # 커스텀 엔드포인트
+         api_key: os.environ/OLLAMA_API_KEY  # Or "none"
+   ```
+
+3. **핵심 파라미터:**
+   - `model: openai/<model-name>` - openai/ 프리픽스 필수
+   - `api_base` - 커스텀 API 엔드포인트
+   - `api_key` - 필요 시 설정, 불필요하면 "none"
+
+**방법 2: 기존 예시 사용**
+
+제공된 예시 파일을 복사해서 수정:
+```bash
+# Ollama (로컬 LLM)
+cp config/providers/ollama.yaml config/providers/my-ollama.yaml
+
+# vLLM (자체 호스팅)
+cp config/providers/vllm.yaml config/providers/my-vllm.yaml
+
+# Together AI
+cp config/providers/together.yaml config/providers/my-together.yaml
+```
+
+**일반적인 OpenAI Compatible 엔드포인트:**
+
+| 서비스 | api_base | 인증 |
+|--------|----------|------|
+| **Ollama** | `http://localhost:11434/v1` | 불필요 (로컬) |
+| **vLLM** | `http://your-server:8000/v1` | 선택적 |
+| **Together AI** | `https://api.together.xyz/v1` | 필수 |
+| **Anyscale** | `https://api.endpoints.anyscale.com/v1` | 필수 |
+| **LocalAI** | `http://localhost:8080/v1` | 불필요 (로컬) |
+| **LM Studio** | `http://localhost:1234/v1` | 불필요 (로컬) |
+| **Text Gen Inference** | `http://your-server/v1` | 선택적 |
+
+**모델 이름 형식:**
+```yaml
+# Ollama
+model: openai/llama3.1:8b
+
+# vLLM (Hugging Face 모델명)
+model: openai/meta-llama/Meta-Llama-3.1-8B-Instruct
+
+# Together AI
+model: openai/meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo
+```
+
+**활성화:**
+```bash
+# enabled.yaml에 추가
+providers:
+  ollama:
+    enabled: true
+    config_file: providers/ollama.yaml
+    description: "Local Ollama models"
+
+# Config 생성 및 재시작
+python config/build_config.py
+docker-compose restart litellm
+```
+
 ## 🌍 Supported Providers
 
 ### Western Providers
@@ -275,6 +359,26 @@ docker-compose restart litellm  # 재시작
 | **Alibaba** | Qwen-Max, Qwen-Plus (5) | ✅ Ready | `DASHSCOPE_API_KEY` |
 | **Baidu** | ERNIE-Bot-4 (4) | ✅ Ready | `BAIDU_API_KEY` + `BAIDU_SECRET_KEY` |
 | **Moonshot** | Kimi 8K/32K/128K (3) | ✅ Ready | `MOONSHOT_API_KEY` |
+
+### OpenAI-Compatible Providers
+
+| Provider | Type | Status | API Key Env |
+|----------|------|--------|-------------|
+| **Ollama** | Local server | ✅ Ready (example) | `OLLAMA_API_KEY` (optional) |
+| **vLLM** | Self-hosted | ✅ Ready (example) | `VLLM_API_KEY` (optional) |
+| **Together AI** | Cloud API | ✅ Ready (example) | `TOGETHER_API_KEY` |
+| **Generic** | Any compatible | ✅ Template | `CUSTOM_API_KEY` |
+
+**예시 파일 제공:**
+- `config/providers/ollama.yaml` - Ollama 로컬 서버
+- `config/providers/vllm.yaml` - vLLM 자체 호스팅
+- `config/providers/together.yaml` - Together AI 클라우드
+- `config/providers/openai-compatible.yaml.template` - 범용 템플릿
+
+**지원 가능한 서비스:**
+- LocalAI, LM Studio, Text Generation Inference
+- Anyscale, Perplexity (Sonar API)
+- 기타 모든 OpenAI-compatible 엔드포인트
 
 ## 🚨 Important Notes
 

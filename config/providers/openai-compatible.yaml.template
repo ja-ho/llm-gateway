@@ -1,0 +1,64 @@
+# Generic OpenAI-Compatible API Template
+# Use this template for any OpenAI-compatible endpoint
+# Examples: LocalAI, Text Generation Inference, FastChat, etc.
+
+provider:
+  name: custom-openai-compatible
+  display_name: "Custom OpenAI Compatible"
+  api_key_env: CUSTOM_API_KEY  # Or set to "none" if no auth
+  description: "Generic OpenAI-compatible API endpoint"
+
+models:
+  # Template model - duplicate and modify as needed
+  - model_name: custom-model-name
+    litellm_params:
+      # Format: openai/<actual-model-name>
+      model: openai/your-model-name
+
+      # Your custom endpoint (change this!)
+      api_base: http://your-server:8000/v1
+
+      # API key (use "none" if not required)
+      api_key: os.environ/CUSTOM_API_KEY
+
+    model_info:
+      max_tokens: 32768
+      max_output_tokens: 4096
+      input_cost_per_token: 0.0  # Set your pricing
+      output_cost_per_token: 0.0
+      supports_function_calling: false
+      supports_vision: false
+
+# === Common OpenAI-Compatible Endpoints ===
+#
+# Ollama (local):
+#   api_base: http://localhost:11434/v1
+#   model: openai/llama3.1:8b
+#
+# vLLM (self-hosted):
+#   api_base: http://your-server:8000/v1
+#   model: openai/meta-llama/Meta-Llama-3.1-8B-Instruct
+#
+# Together AI:
+#   api_base: https://api.together.xyz/v1
+#   model: openai/meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo
+#
+# Anyscale:
+#   api_base: https://api.endpoints.anyscale.com/v1
+#   model: openai/meta-llama/Meta-Llama-3.1-8B-Instruct
+#
+# Perplexity:
+#   api_base: https://api.perplexity.ai
+#   model: openai/llama-3.1-sonar-large-128k-online
+#
+# LocalAI (self-hosted):
+#   api_base: http://localhost:8080/v1
+#   model: openai/your-local-model
+#
+# Text Generation Inference (Hugging Face):
+#   api_base: http://your-tgi-server/v1
+#   model: openai/model-name
+#
+# LM Studio (local):
+#   api_base: http://localhost:1234/v1
+#   model: openai/local-model

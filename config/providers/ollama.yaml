@@ -1,0 +1,54 @@
+# Ollama - Local LLM Server (OpenAI Compatible)
+# https://ollama.ai/
+
+provider:
+  name: ollama
+  display_name: "Ollama"
+  api_key_env: OLLAMA_API_KEY  # Optional, set to "none" if no auth needed
+  description: "Local LLM server with OpenAI-compatible API"
+
+models:
+  # Llama 3.1
+  - model_name: llama3.1-8b
+    litellm_params:
+      model: openai/llama3.1:8b
+      api_base: http://localhost:11434/v1  # Ollama default endpoint
+      api_key: os.environ/OLLAMA_API_KEY   # Can be "none" for local
+
+    model_info:
+      max_tokens: 128000
+      max_output_tokens: 4096
+      input_cost_per_token: 0.0           # Free for local
+      output_cost_per_token: 0.0
+      supports_function_calling: true
+      supports_vision: false
+
+  # Llama 3.1 70B
+  - model_name: llama3.1-70b
+    litellm_params:
+      model: openai/llama3.1:70b
+      api_base: http://localhost:11434/v1
+      api_key: os.environ/OLLAMA_API_KEY
+
+    model_info:
+      max_tokens: 128000
+      max_output_tokens: 4096
+      input_cost_per_token: 0.0
+      output_cost_per_token: 0.0
+      supports_function_calling: true
+      supports_vision: false
+
+  # Mistral 7B
+  - model_name: mistral-7b
+    litellm_params:
+      model: openai/mistral:7b
+      api_base: http://localhost:11434/v1
+      api_key: os.environ/OLLAMA_API_KEY
+
+    model_info:
+      max_tokens: 32768
+      max_output_tokens: 4096
+      input_cost_per_token: 0.0
+      output_cost_per_token: 0.0
+      supports_function_calling: false
+      supports_vision: false
