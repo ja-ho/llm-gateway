@@ -68,6 +68,7 @@ services:
       # Provider API Keys
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY}
     volumes:
       - ./config.yaml:/app/config.yaml:ro
       - ./api.json:/app/api.json:ro

@@ -67,6 +67,7 @@ services:
       # Mock API keys for testing
       - ANTHROPIC_API_KEY=test-anthropic-key
       - OPENAI_API_KEY=test-openai-key
+      - DEEPSEEK_API_KEY=test-deepseek-key
     volumes:
       - ./config.yaml:/app/config.yaml:ro
       - ./custom_callback.py:/app/custom_callback.py:ro
