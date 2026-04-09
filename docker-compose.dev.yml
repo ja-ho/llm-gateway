@@ -38,7 +38,7 @@ services:
     environment:
       POSTGRES_DB: llm_gateway_dev
       POSTGRES_USER: dev_user
-      POSTGRES_PASSWORD: dev_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dev_password}
     ports:
       - "5435:5432"  # 외부:5435 (내부:5432)
     volumes:
@@ -164,10 +164,10 @@ services:
       - "8125:8123"  # 외부:8125 (내부:8123) - HTTP
       - "9002:9000"  # 외부:9002 (내부:9000) - Native
     environment:
-      - CLICKHOUSE_DB=llm_gateway_dev
-      - CLICKHOUSE_USER=dev_user
-      - CLICKHOUSE_PASSWORD=dev_password
-      - CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1
+      - CLICKHOUSE_DB=${CLICKHOUSE_DB:-llm_gateway_dev}
+      - CLICKHOUSE_USER=${CLICKHOUSE_USER:-dev_user}
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:-dev_password}
+      - CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=${CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT:-1}
     volumes:
       - clickhouse_dev_data:/var/lib/clickhouse
       - ./clickhouse/schema.sql:/docker-entrypoint-initdb.d/schema.sql
@@ -208,25 +208,25 @@ services:
     environment:
       # Basic
       - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-sk-dev-1234}
-      - DATABASE_URL=postgresql://dev_user:dev_password@postgres:5432/llm_gateway_dev
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - STORE_MODEL_IN_DB=True
+      - DATABASE_URL=${DATABASE_URL:-postgresql://dev_user:dev_password@postgres:5432/llm_gateway_dev}
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - STORE_MODEL_IN_DB=${STORE_MODEL_IN_DB:-True}
 
       # Rate Limiting
-      - ENABLE_RPM_THROTTLING=true
-      - DEFAULT_RPM_LIMIT=12
+      - ENABLE_RPM_THROTTLING=${ENABLE_RPM_THROTTLING:-true}
+      - DEFAULT_RPM_LIMIT=${DEFAULT_RPM_LIMIT:-12}
 
       # JWT Auth
-      - JWT_ISSUER=llm-gateway-auth-service
-      - JWT_AUDIENCE=llm-gateway-api
+      - JWT_ISSUER=${JWT_ISSUER:-llm-gateway-auth-service}
+      - JWT_AUDIENCE=${JWT_AUDIENCE:-llm-gateway-api}
 
       # LLM Provider API Keys
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
 
       # Resource limits
-      - LITELLM_MAX_PARALLEL_REQUESTS=50
+      - LITELLM_MAX_PARALLEL_REQUESTS=${LITELLM_MAX_PARALLEL_REQUESTS:-50}
     volumes:
       - ./config.yaml:/app/config.yaml:ro
       - ./api.json:/app/api.json:ro
@@ -268,33 +268,33 @@ services:
       - ./keys/jwks.json:/app/keys/jwks.json:ro
     environment:
       # Environment
-      - ENVIRONMENT=dev
-      - SSO_MOCK=true
+      - ENVIRONMENT=${ENVIRONMENT:-dev}
+      - SSO_MOCK=${SSO_MOCK:-true}
 
       # Redis
-      - REDIS_URL=redis://redis:6379
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
 
       # LiteLLM
       - LITELLM_PROXY_URL=http://litellm:4000
-      - LITELLM_PUBLIC_URL=http://localhost:4001
+      - LITELLM_PUBLIC_URL=${LITELLM_PUBLIC_URL:-http://localhost:4001}
       - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-sk-dev-1234}
 
       # Session
-      - SESSION_SECRET=dev-session-secret-change-in-prod
-      - SESSION_TTL=3600
-      - AUTH_SERVICE_URL=http://localhost:8001
+      - SESSION_SECRET=${SESSION_SECRET:-dev-session-secret-change-in-prod}
+      - SESSION_TTL=${SESSION_TTL:-3600}
+      - AUTH_SERVICE_URL=${AUTH_SERVICE_URL:-http://localhost:8001}
 
       # User defaults
-      - DEFAULT_USER_ROLE=internal_user
+      - DEFAULT_USER_ROLE=${DEFAULT_USER_ROLE:-internal_user}
 
       # JWT
-      - JWT_SECRET=dev-jwt-secret-change-in-prod
-      - JWT_ISSUER=llm-gateway-auth-service
-      - JWT_AUDIENCE=llm-gateway-api
+      - JWT_SECRET=${JWT_SECRET:-dev-jwt-secret-change-in-prod}
+      - JWT_ISSUER=${JWT_ISSUER:-llm-gateway-auth-service}
+      - JWT_AUDIENCE=${JWT_AUDIENCE:-llm-gateway-api}
 
       # Rate limits
-      - DAILY_TOKEN_BUCKET=6000000
-      - THROTTLED_RPM=12
+      - DAILY_TOKEN_BUCKET=${DAILY_TOKEN_BUCKET:-6000000}
+      - THROTTLED_RPM=${THROTTLED_RPM:-12}
     depends_on:
       redis:
         condition: service_healthy
@@ -328,20 +328,20 @@ services:
     command: ["python", "-u", "kafka_postgres_worker.py"]
     environment:
       # Kafka
-      - KAFKA_BROKERS=kafka:9092
-      - KAFKA_TOPIC=litellm-logs
-      - KAFKA_GROUP_ID=postgres-billing-worker-dev
+      - KAFKA_BROKERS=${KAFKA_BROKERS:-kafka:9092}
+      - KAFKA_TOPIC=${KAFKA_TOPIC:-litellm-logs}
+      - KAFKA_GROUP_ID=${KAFKA_GROUP_ID:-postgres-billing-worker-dev}
 
       # PostgreSQL
-      - POSTGRES_HOST=postgres
-      - POSTGRES_PORT=5432
-      - POSTGRES_DB=llm_gateway_dev
-      - POSTGRES_USER=dev_user
-      - POSTGRES_PASSWORD=dev_password
+      - POSTGRES_HOST=${POSTGRES_HOST:-postgres}
+      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
+      - POSTGRES_DB=${POSTGRES_DB:-llm_gateway_dev}
+      - POSTGRES_USER=${POSTGRES_USER:-dev_user}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-dev_password}
 
       # Worker settings
-      - BATCH_SIZE=50
-      - LOG_LEVEL=INFO
+      - BATCH_SIZE=${BATCH_SIZE:-50}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
     depends_on:
       kafka:
         condition: service_healthy
@@ -365,19 +365,19 @@ services:
     command: ["python", "-u", "kafka_clickhouse_worker.py"]
     environment:
       # Kafka
-      - KAFKA_BROKERS=kafka:9092
-      - KAFKA_TOPIC=litellm-logs
-      - KAFKA_GROUP_ID=clickhouse-analytics-worker-dev
+      - KAFKA_BROKERS=${KAFKA_BROKERS:-kafka:9092}
+      - KAFKA_TOPIC=${KAFKA_TOPIC:-litellm-logs}
+      - KAFKA_GROUP_ID=${KAFKA_GROUP_ID:-clickhouse-analytics-worker-dev}
 
       # ClickHouse
-      - CLICKHOUSE_URL=http://clickhouse:8123
-      - CLICKHOUSE_DB=llm_gateway_dev
-      - CLICKHOUSE_USER=dev_user
-      - CLICKHOUSE_PASSWORD=dev_password
+      - CLICKHOUSE_URL=${CLICKHOUSE_URL:-http://clickhouse:8123}
+      - CLICKHOUSE_DB=${CLICKHOUSE_DB:-llm_gateway_dev}
+      - CLICKHOUSE_USER=${CLICKHOUSE_USER:-dev_user}
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:-dev_password}
 
       # Worker settings
-      - BATCH_SIZE=500
-      - LOG_LEVEL=INFO
+      - BATCH_SIZE=${BATCH_SIZE:-500}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
     depends_on:
       kafka:
         condition: service_healthy
