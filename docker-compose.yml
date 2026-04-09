@@ -66,9 +66,19 @@ services:
       - JWT_ISSUER=${JWT_ISSUER:-llm-gateway-auth-service}
       - JWT_AUDIENCE=${JWT_AUDIENCE:-llm-gateway-api}
       # Provider API Keys
+      # Western Providers
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY}
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
+      # Chinese Providers
+      - ZHIPUAI_API_KEY=${ZHIPUAI_API_KEY:-}
+      - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
+      - BAIDU_API_KEY=${BAIDU_API_KEY:-}
+      - BAIDU_SECRET_KEY=${BAIDU_SECRET_KEY:-}
+      - MOONSHOT_API_KEY=${MOONSHOT_API_KEY:-}
+      - MINIMAX_API_KEY=${MINIMAX_API_KEY:-}
+      - MINIMAX_GROUP_ID=${MINIMAX_GROUP_ID:-}
     volumes:
       - ./config.yaml:/app/config.yaml:ro
       - ./api.json:/app/api.json:ro

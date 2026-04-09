@@ -1,0 +1,56 @@
+# LiteLLM Common Settings
+# Shared configuration for all providers
+
+# Callbacks - Load custom callback with RPM Throttling
+litellm_settings:
+  # Enable custom callback with RPM Throttling support
+  callbacks: ["custom_callback.TokenBucketLimiter"]
+
+  # Success callback (for logging completed requests)
+  success_callback: ["custom_callback.TokenBucketLimiter"]
+
+  # Failure callback (for monitoring failed requests)
+  failure_callback: ["custom_callback.TokenBucketLimiter"]
+
+  # Pre-call hook (for limit validation)
+  # Note: This is automatically called via CustomLogger.async_pre_call_hook
+
+  # Performance settings for high-frequency coding agent requests
+  num_retries: 3
+  request_timeout: 600  # 10 minutes for long context operations
+
+  # Streaming optimization (critical for coding agents)
+  stream: true
+  drop_params: false  # Preserve all parameters for proper tool calling
+
+  # Cache settings
+  cache: true
+  cache_params:
+    type: "redis"
+    host: os.environ/REDIS_HOST
+    port: os.environ/REDIS_PORT
+    ttl: 3600  # 1 hour cache for identical requests
+
+# General settings
+general_settings:
+  # Master key for admin operations (optional)
+  master_key: os.environ/LITELLM_MASTER_KEY
+
+  # Database for internal LiteLLM management (separate from our custom DB)
+  # You can use SQLite for simplicity or PostgreSQL for production
+  database_url: "sqlite:///litellm.db"
+
+  # Proxy server settings
+  proxy_server_url: "http://0.0.0.0:4000"
+
+  # Enable detailed logging
+  set_verbose: true
+
+# Router settings for load balancing (optional)
+router_settings:
+  routing_strategy: "simple-shuffle"  # or "least-busy", "latency-based"
+  num_retries: 3
+  timeout: 600
+
+  # Fallback routing (if enabled in policy)
+  enable_pre_call_checks: true

@@ -1,0 +1,49 @@
+# Moonshot AI (Kimi) Models
+# Documentation: https://platform.moonshot.cn/docs
+# API Key: MOONSHOT_API_KEY
+
+provider:
+  name: moonshot
+  display_name: "Moonshot AI (Kimi)"
+  api_key_env: MOONSHOT_API_KEY
+  description: "Kimi models with ultra-long context support (up to 200K tokens)"
+
+models:
+  # Moonshot-v1-8K
+  - model_name: moonshot-v1-8k
+    litellm_params:
+      model: moonshot/moonshot-v1-8k
+      api_key: os.environ/MOONSHOT_API_KEY
+    model_info:
+      max_tokens: 8192
+      max_output_tokens: 4096
+      input_cost_per_token: 0.00001800  # ¥0.012 per 1K tokens
+      output_cost_per_token: 0.00001800
+      supports_function_calling: true
+      supports_vision: false
+
+  # Moonshot-v1-32K
+  - model_name: moonshot-v1-32k
+    litellm_params:
+      model: moonshot/moonshot-v1-32k
+      api_key: os.environ/MOONSHOT_API_KEY
+    model_info:
+      max_tokens: 32768
+      max_output_tokens: 4096
+      input_cost_per_token: 0.00003600  # ¥0.024 per 1K tokens
+      output_cost_per_token: 0.00003600
+      supports_function_calling: true
+      supports_vision: false
+
+  # Moonshot-v1-128K (Long Context)
+  - model_name: moonshot-v1-128k
+    litellm_params:
+      model: moonshot/moonshot-v1-128k
+      api_key: os.environ/MOONSHOT_API_KEY
+    model_info:
+      max_tokens: 131072
+      max_output_tokens: 4096
+      input_cost_per_token: 0.00009000  # ¥0.060 per 1K tokens
+      output_cost_per_token: 0.00009000
+      supports_function_calling: true
+      supports_vision: false

@@ -1,0 +1,109 @@
+# Enabled Providers Configuration
+# Control which LLM providers are active
+#
+# To enable a provider:
+#   1. Set enabled: true
+#   2. Ensure API key is set in .env file
+#   3. Restart LiteLLM service
+#
+# To disable a provider:
+#   1. Set enabled: false (keeps config for future use)
+#
+# Provider config files are located in config/providers/
+
+providers:
+  # === Currently Active Providers ===
+
+  anthropic:
+    enabled: true     # OK ACTIVE (5 models loaded)
+    config_file: providers/anthropic.yaml
+    description: "Claude models - Strong reasoning and coding"
+
+  openai:
+    enabled: true   # !! Skipped (API key not set)
+    config_file: providers/openai.yaml
+    description: "GPT models - Industry-leading"
+
+  deepseek:
+    enabled: true   # !! Skipped (API key not set)
+    config_file: providers/deepseek.yaml
+    description: "Cost-effective coding models"
+
+  # === Chinese LLM Providers ===
+
+  zhipu:
+    enabled: false  # -- Available (5 models)
+    config_file: providers/zhipu.yaml
+    description: "ChatGLM series - Strong Chinese language"
+
+  alibaba:
+    enabled: false  # -- Available (5 models)
+    config_file: providers/alibaba.yaml
+    description: "Qwen series - Multilingual and coding"
+
+  baidu:
+    enabled: false  # -- Available (4 models)
+    config_file: providers/baidu.yaml
+    description: "ERNIE series - Chinese understanding"
+
+  moonshot:
+    enabled: false  # -- Available (3 models)
+    config_file: providers/moonshot.yaml
+    description: "Kimi - Ultra-long context (200K)"
+
+  # === Western Providers (Not yet configured) ===
+
+  google:
+    enabled: false  # -- Available (4 models)
+    config_file: providers/google.yaml
+    description: "Gemini - Multimodal capabilities"
+
+  azure:
+    enabled: false  # -- Config not available
+    config_file: providers/azure.yaml
+    description: "Azure OpenAI Service"
+
+  bedrock:
+    enabled: false  # -- Config not available
+    config_file: providers/bedrock.yaml
+    description: "AWS Bedrock models"
+
+  vertex:
+    enabled: false  # -- Config not available
+    config_file: providers/vertex.yaml
+    description: "Google Vertex AI"
+
+  cohere:
+    enabled: false  # -- Config not available
+    config_file: providers/cohere.yaml
+    description: "Cohere Command models"
+
+  mistral:
+    enabled: false  # -- Config not available
+    config_file: providers/mistral.yaml
+    description: "Mistral AI models"
+
+  groq:
+    enabled: false  # -- Config not available
+    config_file: providers/groq.yaml
+    description: "Groq - Ultra-fast inference"
+
+# === Load Strategy ===
+# How to load provider configurations
+load_strategy:
+  mode: "enabled_only"  # Options: enabled_only | all | custom
+
+  # enabled_only: Load only providers where enabled=true (recommended)
+  # all:          Load all provider configs (for testing)
+  # custom:       Load specific list below
+
+  # custom_list:  # Used only when mode=custom
+  #   - anthropic
+  #   - openai
+
+# === Future: Database Migration ===
+# When migrating to database-based config (Phase 3):
+#   1. Run migration script: python scripts/migrate_config_to_db.py
+#   2. Configs will be imported from YAML files
+#   3. YAML files can be kept as backup/version control
+#   4. UI will allow dynamic enable/disable without restarts

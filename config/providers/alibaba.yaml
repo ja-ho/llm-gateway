@@ -1,0 +1,75 @@
+# Alibaba Cloud (Qwen/Tongyi Qianwen) Models
+# Documentation: https://help.aliyun.com/zh/dashscope/
+# API Key: DASHSCOPE_API_KEY
+
+provider:
+  name: alibaba
+  display_name: "Alibaba Cloud (Qwen)"
+  api_key_env: DASHSCOPE_API_KEY
+  description: "Qwen series by Alibaba - Strong multilingual and coding capabilities"
+
+models:
+  # Qwen-Max (Most Capable)
+  - model_name: qwen-max
+    litellm_params:
+      model: qwen/qwen-max
+      api_key: os.environ/DASHSCOPE_API_KEY
+    model_info:
+      max_tokens: 30720
+      max_output_tokens: 6000
+      input_cost_per_token: 0.00000015  # ¥0.02 per 1K tokens
+      output_cost_per_token: 0.00000060 # ¥0.08 per 1K tokens
+      supports_function_calling: true
+      supports_vision: false
+
+  # Qwen-Plus (Balanced)
+  - model_name: qwen-plus
+    litellm_params:
+      model: qwen/qwen-plus
+      api_key: os.environ/DASHSCOPE_API_KEY
+    model_info:
+      max_tokens: 32768
+      max_output_tokens: 6000
+      input_cost_per_token: 0.00000005  # ¥0.004 per 1K tokens
+      output_cost_per_token: 0.00000020 # ¥0.012 per 1K tokens
+      supports_function_calling: true
+      supports_vision: false
+
+  # Qwen-Turbo (Fast, Cost-Effective)
+  - model_name: qwen-turbo
+    litellm_params:
+      model: qwen/qwen-turbo
+      api_key: os.environ/DASHSCOPE_API_KEY
+    model_info:
+      max_tokens: 8192
+      max_output_tokens: 1500
+      input_cost_per_token: 0.00000003  # ¥0.003 per 1K tokens
+      output_cost_per_token: 0.00000009 # ¥0.006 per 1K tokens
+      supports_function_calling: true
+      supports_vision: false
+
+  # Qwen-VL-Plus (Vision Model)
+  - model_name: qwen-vl-plus
+    litellm_params:
+      model: qwen/qwen-vl-plus
+      api_key: os.environ/DASHSCOPE_API_KEY
+    model_info:
+      max_tokens: 8192
+      max_output_tokens: 2000
+      input_cost_per_token: 0.00000012  # ¥0.016 per 1K tokens
+      output_cost_per_token: 0.00000012
+      supports_function_calling: false
+      supports_vision: true
+
+  # Qwen-Long (Long Context)
+  - model_name: qwen-long
+    litellm_params:
+      model: qwen/qwen-long
+      api_key: os.environ/DASHSCOPE_API_KEY
+    model_info:
+      max_tokens: 10000000  # 10M tokens context
+      max_output_tokens: 6000
+      input_cost_per_token: 0.00000007  # ¥0.0005 per 1K tokens
+      output_cost_per_token: 0.00000030 # ¥0.002 per 1K tokens
+      supports_function_calling: true
+      supports_vision: false

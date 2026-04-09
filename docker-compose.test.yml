@@ -65,9 +65,19 @@ services:
       - JWT_ISSUER=test-issuer
       - JWT_AUDIENCE=test-audience
       # Mock API keys for testing
+      # Western Providers
       - ANTHROPIC_API_KEY=test-anthropic-key
       - OPENAI_API_KEY=test-openai-key
       - DEEPSEEK_API_KEY=test-deepseek-key
+      - GOOGLE_API_KEY=test-google-key
+      # Chinese Providers
+      - ZHIPUAI_API_KEY=test-zhipu-key
+      - DASHSCOPE_API_KEY=test-dashscope-key
+      - BAIDU_API_KEY=test-baidu-key
+      - BAIDU_SECRET_KEY=test-baidu-secret
+      - MOONSHOT_API_KEY=test-moonshot-key
+      - MINIMAX_API_KEY=test-minimax-key
+      - MINIMAX_GROUP_ID=test-group-id
     volumes:
       - ./config.yaml:/app/config.yaml:ro
       - ./custom_callback.py:/app/custom_callback.py:ro
