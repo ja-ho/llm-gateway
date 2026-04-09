@@ -7,7 +7,19 @@ version: '3.8'
 #   - 모든 핵심 서비스 포함
 #   - 리소스 최소화 (단일 노드, 작은 메모리)
 #   - 빠른 시작 시간
-#   - UI 도구 포함 (Redis Commander, Kibana)
+#   - UI 도구 포함 (Redis Commander, pgAdmin, Kafka UI)
+#
+# Ports (충돌 방지):
+#   - PostgreSQL: 5435
+#   - Redis: 6380
+#   - Zookeeper: 2181
+#   - Kafka: 9094, 9095
+#   - ClickHouse: 8125 (HTTP), 9002 (Native)
+#   - LiteLLM: 4001
+#   - Auth Service: 8001
+#   - Redis Commander: 8082 (profile ui)
+#   - pgAdmin: 8083 (profile ui)
+#   - Kafka UI: 8084 (profile ui)
 #
 # Usage:
 #   docker-compose -f docker-compose.dev.yml up -d          # 핵심 서비스만
@@ -28,7 +40,7 @@ services:
       POSTGRES_USER: dev_user
       POSTGRES_PASSWORD: dev_password
     ports:
-      - "5432:5432"
+      - "5435:5432"  # 외부:5435 (내부:5432)
     volumes:
       - postgres_dev_data:/var/lib/postgresql/data
       - ./init_db.sql:/docker-entrypoint-initdb.d/init_db.sql
@@ -51,7 +63,7 @@ services:
     image: redis:7-alpine
     container_name: llm-gateway-dev-redis
     ports:
-      - "6379:6379"
+      - "6380:6379"  # 외부:6380 (내부:6379)
     command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
     volumes:
       - redis_dev_data:/data
@@ -107,12 +119,12 @@ services:
       zookeeper:
         condition: service_healthy
     ports:
-      - "9092:9092"
-      - "9093:9093"
+      - "9094:9092"  # 외부:9094 (내부:9092)
+      - "9095:9093"  # 외부:9095 (내부:9093)
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:9095
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
@@ -149,8 +161,8 @@ services:
     image: clickhouse/clickhouse-server:23.12-alpine
     container_name: llm-gateway-dev-clickhouse
     ports:
-      - "8123:8123"  # HTTP
-      - "9000:9000"  # Native
+      - "8125:8123"  # 외부:8125 (내부:8123) - HTTP
+      - "9002:9000"  # 외부:9002 (내부:9000) - Native
     environment:
       - CLICKHOUSE_DB=llm_gateway_dev
       - CLICKHOUSE_USER=dev_user
@@ -192,7 +204,7 @@ services:
       - --port
       - "4000"
     ports:
-      - "4000:4000"
+      - "4001:4000"  # 외부:4001 (내부:4000)
     environment:
       # Basic
       - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-sk-dev-1234}
@@ -250,7 +262,7 @@ services:
       dockerfile: Dockerfile
     container_name: llm-gateway-dev-auth
     ports:
-      - "8000:8000"
+      - "8001:8000"  # 외부:8001 (내부:8000)
     volumes:
       - ./keys/jwt-private.pem:/app/keys/jwt-private.pem:ro
       - ./keys/jwks.json:/app/keys/jwks.json:ro
@@ -264,13 +276,13 @@ services:
 
       # LiteLLM
       - LITELLM_PROXY_URL=http://litellm:4000
-      - LITELLM_PUBLIC_URL=http://localhost:4000
+      - LITELLM_PUBLIC_URL=http://localhost:4001
       - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-sk-dev-1234}
 
       # Session
       - SESSION_SECRET=dev-session-secret-change-in-prod
       - SESSION_TTL=3600
-      - AUTH_SERVICE_URL=http://localhost:8000
+      - AUTH_SERVICE_URL=http://localhost:8001
 
       # User defaults
       - DEFAULT_USER_ROLE=internal_user
@@ -391,7 +403,7 @@ services:
     environment:
       - REDIS_HOSTS=local:redis:6379
     ports:
-      - "8081:8081"
+      - "8082:8081"  # 외부:8082 (내부:8081)
     depends_on:
       - redis
     deploy:
@@ -414,7 +426,7 @@ services:
       PGADMIN_DEFAULT_PASSWORD: dev_admin
       PGADMIN_CONFIG_SERVER_MODE: 'False'
     ports:
-      - "8080:80"
+      - "8083:80"  # 외부:8083 (내부:80)
     volumes:
       - pgadmin_dev_data:/var/lib/pgadmin
     depends_on:
@@ -435,7 +447,7 @@ services:
     image: provectuslabs/kafka-ui:latest
     container_name: llm-gateway-dev-kafka-ui
     ports:
-      - "8082:8080"
+      - "8084:8080"  # 외부:8084 (내부:8080)
     environment:
       - KAFKA_CLUSTERS_0_NAME=dev-cluster
       - KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS=kafka:9092
