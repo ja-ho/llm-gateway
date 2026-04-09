@@ -1,0 +1,16 @@
+# k6 test results
+results/*
+!results/.gitkeep
+*.json
+!package.json
+
+# Logs
+*.log
+
+# Environment
+.env
+.env.local
+
+# OS files
+.DS_Store
+Thumbs.db

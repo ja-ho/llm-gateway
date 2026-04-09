@@ -1,0 +1,2 @@
+# This directory stores performance test results
+# Results are gitignored to avoid committing large JSON files

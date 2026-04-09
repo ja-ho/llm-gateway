@@ -1,0 +1,59 @@
+version: '3.8'
+
+# Performance Testing Infrastructure (Optional)
+# k6 결과를 시각화하려면 InfluxDB + Grafana 사용
+
+services:
+  # InfluxDB (k6 메트릭 저장소)
+  influxdb:
+    image: influxdb:2.7-alpine
+    container_name: perf-test-influxdb
+    ports:
+      - "8086:8086"
+    environment:
+      - DOCKER_INFLUXDB_INIT_MODE=setup
+      - DOCKER_INFLUXDB_INIT_USERNAME=admin
+      - DOCKER_INFLUXDB_INIT_PASSWORD=adminpass
+      - DOCKER_INFLUXDB_INIT_ORG=k6
+      - DOCKER_INFLUXDB_INIT_BUCKET=k6
+      - DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=k6-admin-token
+    volumes:
+      - influxdb_data:/var/lib/influxdb2
+    networks:
+      - perf-test
+
+  # Grafana (시각화)
+  grafana:
+    image: grafana/grafana:10.3.3
+    container_name: perf-test-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - influxdb
+    networks:
+      - perf-test
+
+  # Mock LLM Server (구현 예정)
+  # mock-llm:
+  #   build:
+  #     context: ./mocks
+  #     dockerfile: Dockerfile
+  #   ports:
+  #     - "8888:8888"
+  #   networks:
+  #     - perf-test
+
+networks:
+  perf-test:
+    driver: bridge
+
+volumes:
+  influxdb_data:
+    driver: local
+  grafana_data:
+    driver: local

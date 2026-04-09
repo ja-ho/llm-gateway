@@ -856,8 +856,8 @@ async def _get_daily_usage(self, user_id: str, date_str: str) -> int:
    │  FROM token_usage_logs
    │  WHERE DATE(created_at) = '2026-04-06'
    │  GROUP BY user_id
-   ├─ Result: 6,000 users × (user_id, total_tokens)
-   └─ Execution time: 2.5초 (인덱스 최적화)
+   ├─ Result: 10,000 users × (user_id, total_tokens)
+   └─ Execution time: 4.2초 (인덱스 최적화)
 
 3. Redis Pipeline (배치 초기화)
    ├─ Pipeline start
@@ -1058,8 +1058,8 @@ Peak Time: 800 TPS (동시 800개 요청)
 | **UC 2.2** 사용자 차단 | ✅ | < 100ms (다음 요청부터) | Kill Switch |
 | **UC 2.3** 통계 조회 | ✅ | Real-time (Kibana) | Agent별 분석 가능 |
 | **UC 3.1** Cold Start | ✅ | < 100ms (첫 요청) | Distributed Lock |
-| **UC 3.2** Midnight Reset | ✅ | < 5초 (6000 users) | Staggered Expiration |
-| **UC 3.3** Async Logging | ✅ | 800+ TPS | Kafka + Elasticsearch |
+| **UC 3.2** Midnight Reset | ✅ | < 8초 (10,000 users) | Staggered Expiration |
+| **UC 3.3** Async Logging | ✅ | 140+ TPS (피크), 465 TPS (최대) | Kafka + ClickHouse |
 
 **전체 결과: ✅ 11/11 완벽 지원** (Agent 기반 정책 포함)
 

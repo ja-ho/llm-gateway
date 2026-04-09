@@ -287,11 +287,11 @@ print(stats)
 
 ### 예상 메모리 사용량
 
-**6000명 사용자 기준:**
+**10,000명 사용자 기준:**
 
 ```
 User cache:
-- 6000 users × 200 bytes/user = 1.2 MB
+- 10,000 users × 200 bytes/user = 2.0 MB
 
 Policy cache:
 - 10 policies × 150 bytes/policy = 1.5 KB
@@ -300,11 +300,11 @@ Global config:
 - 1 config × 200 bytes = 200 bytes
 
 Token counters (daily/monthly):
-- 6000 users × 2 keys × 10 bytes = 120 KB
+- 10,000 users × 2 keys × 10 bytes = 200 KB
 - 100 teams × 2 keys × 10 bytes = 2 KB
 - 2 global keys × 10 bytes = 20 bytes
 
-Total: ~1.5-2 MB (cache) + ~500 MB (existing counters)
+Total: ~2.5 MB (cache) + ~800 MB (existing counters)
 ```
 
 **권장 Redis 메모리:** 1-2 GB

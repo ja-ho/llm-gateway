@@ -326,7 +326,7 @@ llm-gateway/
 **아키텍처: LiteLLM → Kafka → ClickHouse + PostgreSQL**
 
 - **LiteLLM**: Kafka에 직접 JSON 로그 전송 (DB I/O 없음)
-- **Kafka**: 800 TPS를 위한 12개 파티션의 메시지 큐
+- **Kafka**: 피크 140 TPS, 최대 465 TPS를 위한 12개 파티션의 메시지 큐
 - **ClickHouse Worker**: 프롬프트 포함 전체 로그 저장 (분석용, batch: 1000)
 - **PostgreSQL Worker**: Kafka 소비, PostgreSQL에 메타데이터 기록 (결제용, batch: 100)
 
@@ -587,10 +587,21 @@ python tools/test_local.py
 
 ### 부하 테스트
 
+**권장: k6 사용 (performance-test/ 참조)**
+
 ```bash
-# Locust를 사용한 부하 테스트 (800 TPS 목표)
+# k6를 사용한 성능 테스트 (3,000 피크 동시 사용자, ~140 TPS)
+cd performance-test
+./run-tests.sh scenario  # 피크 부하 테스트
+./run-tests.sh stress    # 전체 사용자 베이스 (10,000명, ~465 TPS)
+```
+
+**레거시: Locust (참고용)**
+
+```bash
+# Locust를 사용한 부하 테스트 (레거시, k6 사용 권장)
 pip install locust
-locust -f tools/locustfile.py --headless -u 800 -r 10 -t 60s --host http://localhost:4000
+locust -f tools/locustfile.py --headless -u 140 -r 10 -t 60s --host http://localhost:4000
 ```
 
 ### 📝 포괄적인 테스트 스위트 (완료) ⭐

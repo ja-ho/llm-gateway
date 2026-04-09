@@ -380,24 +380,40 @@ WHERE metadata.cold_start = true
 
 ## 🚀 예상 성능
 
-### 800 TPS 시나리오
+### 피크 부하 시나리오 (3,000 동시 사용자, ~140 TPS)
 
 **Sync Path (Redis):**
-- 800 req/s × 2 Redis ops = 1600 ops/s
+- 140 req/s × 2 Redis ops = 280 ops/s
 - Redis 처리량: 50k+ ops/s
-- **여유도: 97%**
+- **여유도: 99%+**
 
 **PostgreSQL (Cold Start):**
-- 800 req/s × 5% miss rate = 40 queries/s
+- 140 req/s × 5% miss rate = 7 queries/s
 - PostgreSQL 처리량: 500+ queries/s
-- **여유도: 92%**
+- **여유도: 98%+**
 
 **Vector → Kafka:**
-- 800 logs/s
+- 140 logs/s
 - Kafka 처리량: 10k+ msgs/s
-- **여유도: 92%**
+- **여유도: 98%+**
 
-**결론: 800 TPS 안정적 처리 가능** ✅
+**결론: 140 TPS 안정적 처리 가능 (매우 여유있음)** ✅
+
+### Stress Test 시나리오 (10,000 동시 사용자, ~465 TPS)
+
+**Sync Path (Redis):**
+- 465 req/s × 2 Redis ops = 930 ops/s
+- **여유도: 98%+**
+
+**PostgreSQL (Cold Start):**
+- 465 req/s × 5% miss rate = 23 queries/s
+- **여유도: 95%+**
+
+**Vector → Kafka:**
+- 465 logs/s
+- **여유도: 95%+**
+
+**결론: 전체 사용자 베이스도 안정적 처리 가능** ✅
 
 ---
 
