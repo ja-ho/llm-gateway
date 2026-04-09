@@ -20,16 +20,28 @@
 
 // Target environments
 export const TARGETS = {
+  // Local production-style (docker-compose.yml)
   local: {
-    name: 'Local Development',
+    name: 'Local Production',
     auth_url: 'http://localhost:8000',
     gateway_url: 'http://localhost:4000',
   },
+
+  // Local development (docker-compose.dev.yml)
+  dev: {
+    name: 'Local Development',
+    auth_url: 'http://localhost:8001',
+    gateway_url: 'http://localhost:4001',
+  },
+
+  // Staging environment
   staging: {
     name: 'Staging Environment',
     auth_url: 'http://staging-auth:8000',
     gateway_url: 'http://staging-gateway:4000',
   },
+
+  // Production
   production: {
     name: 'Production',
     auth_url: 'https://auth.example.com',

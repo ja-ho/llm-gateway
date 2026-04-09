@@ -90,33 +90,48 @@ choco install k6
 
 ### 2. 서비스 시작
 
-**테스트 타겟 서비스:**
-- Auth Service: `localhost:8000`
-- LLM Gateway: `localhost:4000`
+**환경별 포트:**
 
+| 환경 | docker-compose 파일 | Auth Service | LLM Gateway | PostgreSQL | Redis |
+|------|---------------------|--------------|-------------|------------|-------|
+| **Production** | `docker-compose.yml` | 8000 | 4000 | 5432 | 6379 |
+| **Development** | `docker-compose.dev.yml` | 8001 | 4001 | 5435 | 6380 |
+| **Test** | `docker-compose.test.yml` | 8002 | 4002 | 5433 | 6381 |
+
+**Development 환경 시작 (권장 - 포트 충돌 방지):**
 ```bash
-# 프로젝트 루트에서 서비스 시작 (local 테스트용)
+# 프로젝트 루트에서 개발 환경 시작
 cd /path/to/llm-gateway
-docker-compose up -d
+docker-compose -f docker-compose.dev.yml --env-file .env.dev up -d
 
 # 서비스 상태 확인
-docker-compose ps
+docker-compose -f docker-compose.dev.yml ps
 
 # 헬스 체크
-curl http://localhost:8000/health
+curl http://localhost:8001/health
 # 응답: {"status": "healthy"}
 
-curl http://localhost:4000/health/liveliness
+curl http://localhost:4001/health/liveliness
 # 응답: {"status": "ok"}
 
 # 서비스가 정상 응답하지 않으면 로그 확인
-docker-compose logs -f auth-service
-docker-compose logs -f litellm-proxy
+docker-compose -f docker-compose.dev.yml logs -f auth-service
+docker-compose -f docker-compose.dev.yml logs -f litellm
+```
+
+**Production 환경 시작:**
+```bash
+# 프로덕션 스타일 (전체 스택)
+docker-compose up -d
+
+# 헬스 체크
+curl http://localhost:8000/health
+curl http://localhost:4000/health/liveliness
 ```
 
 **서비스 준비 체크리스트:**
-- ✅ Auth Service 응답 확인 (8000번 포트)
-- ✅ LLM Gateway 응답 확인 (4000번 포트)
+- ✅ Auth Service 응답 확인
+- ✅ LLM Gateway 응답 확인
 - ✅ PostgreSQL 실행 중
 - ✅ Redis 실행 중
 - ✅ (선택) 실제 LLM API 키 설정 또는 Mock 준비
@@ -147,14 +162,25 @@ cd performance-test
 **타겟 환경 설정 (config.js):**
 ```javascript
 TARGETS = {
+  // Local production-style (docker-compose.yml)
   local: {
     auth_url: 'http://localhost:8000',
     gateway_url: 'http://localhost:4000'
   },
+
+  // Local development (docker-compose.dev.yml) - 포트 충돌 방지
+  dev: {
+    auth_url: 'http://localhost:8001',
+    gateway_url: 'http://localhost:4001'
+  },
+
+  // Staging environment
   staging: {
     auth_url: 'http://staging-auth:8000',
     gateway_url: 'http://staging-gateway:4000'
   },
+
+  // Production
   production: {
     auth_url: 'https://auth.example.com',
     gateway_url: 'https://api.example.com'
@@ -164,7 +190,12 @@ TARGETS = {
 
 **실행 방법:**
 ```bash
-# Local (기본값) - 권장
+# Development 환경 (권장) - 포트 충돌 방지
+TARGET_ENV=dev ./run-tests.sh scenario
+# 또는
+TARGET_ENV=dev k6 run k6/scenario-test.js
+
+# Local (기본값) - Production 스타일
 ./run-tests.sh scenario
 # 또는
 k6 run k6/scenario-test.js
@@ -177,6 +208,14 @@ TARGET_ENV=staging k6 run k6/scenario-test.js
 # Production (주의!) - smoke만 권장
 TARGET_ENV=production ./run-tests.sh smoke
 ```
+
+**환경 선택 가이드:**
+| 환경 | docker-compose | 포트 | 권장 사용 시점 |
+|------|----------------|------|----------------|
+| **dev** | `docker-compose.dev.yml` | 8001, 4001 | 로컬 개발, 포트 충돌 방지 ⭐ |
+| **local** | `docker-compose.yml` | 8000, 4000 | 전체 스택 테스트 |
+| **staging** | 원격 | 8000, 4000 | 스테이징 배포 검증 |
+| **production** | 원격 | HTTPS | 프로덕션 검증 (신중) |
 
 **⚠️ Production 주의사항:**
 - 실제 사용자에게 영향을 줄 수 있으므로 신중히 실행

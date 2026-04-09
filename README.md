@@ -12,16 +12,17 @@
 
 프로젝트는 3가지 Docker Compose 환경을 제공합니다:
 
-| 파일 | 목적 | 서비스 수 | 메모리 | 사용 시점 |
-|------|------|-----------|--------|-----------|
-| **docker-compose.dev.yml** | 소규모 통합 테스트 | 10개 | ~4GB | ✅ **개발/기능 확인** (권장) |
-| docker-compose.yml | 전체 프로덕션 구성 | 17개 | ~8GB | 프로덕션 배포, 성능 테스트 |
-| docker-compose.test.yml | 최소 단위 테스트 | 2-4개 | ~512MB | CI/CD, 빠른 테스트 |
+| 파일 | 목적 | 서비스 수 | 메모리 | Auth | LiteLLM | 사용 시점 |
+|------|------|-----------|--------|------|---------|-----------|
+| **docker-compose.dev.yml** | 소규모 통합 테스트 | 10개 | ~4GB | **8001** | **4001** | ✅ **개발/기능 확인** (권장) |
+| docker-compose.yml | 전체 프로덕션 구성 | 17개 | ~8GB | 8000 | 4000 | 프로덕션 배포, 성능 테스트 |
+| docker-compose.test.yml | 최소 단위 테스트 | 2-4개 | ~512MB | 8002 | 4002 | CI/CD, 빠른 테스트 |
 
 **권장: `docker-compose.dev.yml` 사용 ⭐**
 - 전체 시스템 동작 확인 가능
 - 리소스 최소화 (노트북에서도 실행 가능)
 - 모든 핵심 기능 포함
+- **포트 충돌 방지** (기존 서비스와 별도 포트 사용)
 
 ### 사전 요구사항
 
@@ -36,18 +37,23 @@ git clone <your-repo>
 cd llm-gateway
 
 # 환경 변수 파일 복사 및 편집
+# Development 환경 (docker-compose.dev.yml용)
+cp .env.example .env.dev
+# .env.dev 파일에 API 키 설정 (포트는 이미 8001, 4001로 설정됨)
+
+# Production 환경 (docker-compose.yml용)
 cp .env.example .env
-# .env 파일에 API 키 설정
+# .env 파일에 API 키 설정 (포트는 8000, 4000 사용)
 ```
 
 ### 2. 개발 환경 시작 (권장)
 
 ```bash
 # 핵심 서비스만 시작 (PostgreSQL, Redis, Kafka, ClickHouse, LiteLLM, Auth, Workers)
-docker-compose -f docker-compose.dev.yml up -d
+docker-compose -f docker-compose.dev.yml --env-file .env.dev up -d
 
 # UI 도구 포함 시작 (Redis Commander, pgAdmin, Kafka UI)
-docker-compose -f docker-compose.dev.yml --profile ui up -d
+docker-compose -f docker-compose.dev.yml --env-file .env.dev --profile ui up -d
 
 # 로그 확인
 docker-compose -f docker-compose.dev.yml logs -f
@@ -59,20 +65,20 @@ docker-compose -f docker-compose.dev.yml down
 docker-compose -f docker-compose.dev.yml down -v
 ```
 
-**개발 환경 서비스 (docker-compose.dev.yml):**
-- **PostgreSQL** (5432) - 사용자, 정책, 결제 로그
-- **Redis** (6379) - 세션, 캐시, 토큰 카운터
-- **Kafka + Zookeeper** (9092/9093) - 비동기 로깅
-- **ClickHouse** (8123/9000) - 분석용 로그 저장
-- **Auth Service** (8000) - SSO, JWT 인증
-- **LiteLLM Proxy** (4000) - LLM 게이트웨이
+**개발 환경 서비스 (docker-compose.dev.yml) - 포트 충돌 방지:**
+- **PostgreSQL** (5435) - 사용자, 정책, 결제 로그
+- **Redis** (6380) - 세션, 캐시, 토큰 카운터
+- **Kafka + Zookeeper** (9094/9095, 2181) - 비동기 로깅
+- **ClickHouse** (8125 HTTP / 9002 Native) - 분석용 로그 저장
+- **Auth Service** (8001) - SSO, JWT 인증
+- **LiteLLM Proxy** (4001) - LLM 게이트웨이
 - **PostgreSQL Worker** - Kafka → PostgreSQL 결제 로그
 - **ClickHouse Worker** - Kafka → ClickHouse 분석 로그
 
 **UI 도구 (--profile ui):**
-- Redis Commander (8081) - Redis 관리
-- pgAdmin (8080) - PostgreSQL 관리
-- Kafka UI (8082) - Kafka 토픽/메시지 확인
+- Redis Commander (8082) - Redis 관리
+- pgAdmin (8083) - PostgreSQL 관리
+- Kafka UI (8084) - Kafka 토픽/메시지 확인
 
 ### 2-1. 전체 프로덕션 환경 시작 (고급)
 
@@ -90,16 +96,20 @@ docker-compose up -d
 
 ### 3. 서비스 접근
 
-**핵심 서비스:**
+**핵심 서비스 (Development 환경 - docker-compose.dev.yml):**
+- **Auth Service (웹 UI)**: http://localhost:8001
+- **LiteLLM API**: http://localhost:4001
+
+**핵심 서비스 (Production 환경 - docker-compose.yml):**
 - **Auth Service (웹 UI)**: http://localhost:8000
 - **LiteLLM API**: http://localhost:4000
 
-**UI 도구 (--profile ui 필요):**
-- **Redis Commander**: http://localhost:8081
-- **pgAdmin**: http://localhost:8080
+**UI 도구 (Development, --profile ui 필요):**
+- **Redis Commander**: http://localhost:8082
+- **pgAdmin**: http://localhost:8083
   - 사용자: admin@dev.local
   - 비밀번호: dev_admin
-- **Kafka UI**: http://localhost:8082
+- **Kafka UI**: http://localhost:8084
 
 **서비스 상태 확인:**
 ```bash
@@ -110,22 +120,31 @@ docker-compose -f docker-compose.dev.yml ps
 docker-compose -f docker-compose.dev.yml logs -f litellm
 docker-compose -f docker-compose.dev.yml logs -f auth-service
 
-# 헬스 체크
+# 헬스 체크 (Development 환경)
+curl http://localhost:8001/health  # Auth Service
+curl http://localhost:4001/health/liveliness  # LiteLLM
+
+# 헬스 체크 (Production 환경)
 curl http://localhost:8000/health  # Auth Service
 curl http://localhost:4000/health/liveliness  # LiteLLM
 ```
 
 ### 4. API 키 생성
 
-1. http://localhost:8000 접속
+**Development 환경:**
+1. http://localhost:8001 접속
 2. "Login with SSO" 클릭 (mock 모드: 자동 로그인)
 3. "Manage API Keys"로 이동
 4. API 키 생성 및 복사
 
+**Production 환경:**
+1. http://localhost:8000 접속 (동일한 절차)
+
 ### 5. 게이트웨이 테스트
 
+**Development 환경:**
 ```bash
-curl -X POST http://localhost:4000/chat/completions \
+curl -X POST http://localhost:4001/chat/completions \
   -H "Authorization: Bearer <your-api-key>" \
   -H "Content-Type: application/json" \
   -d '{
