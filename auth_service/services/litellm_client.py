@@ -3,10 +3,31 @@
 import logging
 from typing import Optional, Dict, Any, List
 import httpx
+from tenacity import (
+    retry,
+    stop_after_attempt,
+    wait_exponential,
+    retry_if_exception_type,
+    before_sleep_log
+)
 
 from auth_service.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+# Retry configuration for LiteLLM API calls
+# Retry on connection errors (LiteLLM not ready yet)
+def should_retry(exception):
+    """Determine if we should retry based on exception type"""
+    if isinstance(exception, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return True
+    if isinstance(exception, httpx.HTTPStatusError):
+        # Don't retry on client errors (4xx except 429)
+        if 400 <= exception.response.status_code < 500 and exception.response.status_code != 429:
+            return False
+        return True
+    return False
 
 
 class LiteLLMClient:
@@ -18,6 +39,13 @@ class LiteLLMClient:
         self.headers = {"Authorization": f"Bearer {self.master_key}"}
         self.timeout = httpx.Timeout(10.0, connect=5.0)
 
+    @retry(
+        retry=retry_if_exception_type((httpx.ConnectError, httpx.ConnectTimeout, httpx.TimeoutException)),
+        stop=stop_after_attempt(5),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        before_sleep=before_sleep_log(logger, logging.WARNING),
+        reraise=True
+    )
     async def create_user(
         self,
         user_id: str,
@@ -52,6 +80,13 @@ class LiteLLMClient:
             logger.info(f"User created in LiteLLM: {user_id}")
             return response.json()
 
+    @retry(
+        retry=retry_if_exception_type((httpx.ConnectError, httpx.ConnectTimeout, httpx.TimeoutException)),
+        stop=stop_after_attempt(5),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        before_sleep=before_sleep_log(logger, logging.WARNING),
+        reraise=True
+    )
     async def get_user(self, user_id: str) -> Dict[str, Any]:
         """
         Get user information from LiteLLM
@@ -74,6 +109,13 @@ class LiteLLMClient:
             response.raise_for_status()
             return response.json()
 
+    @retry(
+        retry=retry_if_exception_type((httpx.ConnectError, httpx.ConnectTimeout, httpx.TimeoutException)),
+        stop=stop_after_attempt(5),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        before_sleep=before_sleep_log(logger, logging.WARNING),
+        reraise=True
+    )
     async def generate_key(
         self,
         user_id: str,
@@ -111,6 +153,13 @@ class LiteLLMClient:
             logger.info(f"API key generated: user={user_id}, alias={key_alias}")
             return response.json()
 
+    @retry(
+        retry=retry_if_exception_type((httpx.ConnectError, httpx.ConnectTimeout, httpx.TimeoutException)),
+        stop=stop_after_attempt(5),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        before_sleep=before_sleep_log(logger, logging.WARNING),
+        reraise=True
+    )
     async def list_keys(self, user_id: str) -> List[Dict[str, Any]]:
         """
         List all API keys for a user
@@ -134,6 +183,13 @@ class LiteLLMClient:
             data = response.json()
             return data if isinstance(data, list) else []
 
+    @retry(
+        retry=retry_if_exception_type((httpx.ConnectError, httpx.ConnectTimeout, httpx.TimeoutException)),
+        stop=stop_after_attempt(5),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        before_sleep=before_sleep_log(logger, logging.WARNING),
+        reraise=True
+    )
     async def delete_key(self, key_hash: str) -> Dict[str, Any]:
         """
         Delete an API key
@@ -157,6 +213,13 @@ class LiteLLMClient:
             logger.info(f"API key deleted: {key_hash[:16]}...")
             return response.json()
 
+    @retry(
+        retry=retry_if_exception_type((httpx.ConnectError, httpx.ConnectTimeout, httpx.TimeoutException)),
+        stop=stop_after_attempt(5),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        before_sleep=before_sleep_log(logger, logging.WARNING),
+        reraise=True
+    )
     async def get_daily_usage(self, user_id: str) -> List[Dict[str, Any]]:
         """
         Get daily usage statistics for user

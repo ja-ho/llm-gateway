@@ -7,3 +7,4 @@ pydantic-settings==2.1.0
 python-multipart==0.0.6
 PyJWT[crypto]>=2.8.0
 cryptography>=41.0.0
+tenacity>=8.2.0

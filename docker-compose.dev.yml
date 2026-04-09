@@ -309,8 +309,7 @@ services:
     depends_on:
       redis:
         condition: service_healthy
-      litellm:
-        condition: service_healthy
+      # litellm dependency removed - using retry logic in code instead
     healthcheck:
       test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health', timeout=3.0)"]
       interval: 30s
