@@ -8,9 +8,25 @@
 
 ## 🚀 빠른 시작
 
+### 📦 환경별 Docker Compose 선택
+
+프로젝트는 3가지 Docker Compose 환경을 제공합니다:
+
+| 파일 | 목적 | 서비스 수 | 메모리 | 사용 시점 |
+|------|------|-----------|--------|-----------|
+| **docker-compose.dev.yml** | 소규모 통합 테스트 | 10개 | ~4GB | ✅ **개발/기능 확인** (권장) |
+| docker-compose.yml | 전체 프로덕션 구성 | 17개 | ~8GB | 프로덕션 배포, 성능 테스트 |
+| docker-compose.test.yml | 최소 단위 테스트 | 2-4개 | ~512MB | CI/CD, 빠른 테스트 |
+
+**권장: `docker-compose.dev.yml` 사용 ⭐**
+- 전체 시스템 동작 확인 가능
+- 리소스 최소화 (노트북에서도 실행 가능)
+- 모든 핵심 기능 포함
+
 ### 사전 요구사항
 
 - Docker Desktop (Windows/Mac) 또는 Docker Engine (Linux)
+  - 최소 메모리: 4GB (dev), 8GB (full)
 - LLM 프로바이더 API 키 (Anthropic, OpenAI 등)
 
 ### 1. 클론 및 설정
@@ -21,33 +37,83 @@ cd llm-gateway
 
 # 환경 변수 파일 복사 및 편집
 cp .env.example .env
-# .env 파일에 API 키 및 설정 입력
+# .env 파일에 API 키 설정
 ```
 
-### 2. 모든 서비스 시작
+### 2. 개발 환경 시작 (권장)
 
 ```bash
+# 핵심 서비스만 시작 (PostgreSQL, Redis, Kafka, ClickHouse, LiteLLM, Auth, Workers)
+docker-compose -f docker-compose.dev.yml up -d
+
+# UI 도구 포함 시작 (Redis Commander, pgAdmin, Kafka UI)
+docker-compose -f docker-compose.dev.yml --profile ui up -d
+
+# 로그 확인
+docker-compose -f docker-compose.dev.yml logs -f
+
+# 중지 및 데이터 보존
+docker-compose -f docker-compose.dev.yml down
+
+# 중지 및 데이터 삭제 (완전 초기화)
+docker-compose -f docker-compose.dev.yml down -v
+```
+
+**개발 환경 서비스 (docker-compose.dev.yml):**
+- **PostgreSQL** (5432) - 사용자, 정책, 결제 로그
+- **Redis** (6379) - 세션, 캐시, 토큰 카운터
+- **Kafka + Zookeeper** (9092/9093) - 비동기 로깅
+- **ClickHouse** (8123/9000) - 분석용 로그 저장
+- **Auth Service** (8000) - SSO, JWT 인증
+- **LiteLLM Proxy** (4000) - LLM 게이트웨이
+- **PostgreSQL Worker** - Kafka → PostgreSQL 결제 로그
+- **ClickHouse Worker** - Kafka → ClickHouse 분석 로그
+
+**UI 도구 (--profile ui):**
+- Redis Commander (8081) - Redis 관리
+- pgAdmin (8080) - PostgreSQL 관리
+- Kafka UI (8082) - Kafka 토픽/메시지 확인
+
+### 2-1. 전체 프로덕션 환경 시작 (고급)
+
+전체 시스템을 테스트하려면:
+
+```bash
+# 전체 서비스 시작 (Elasticsearch, Kibana, Vector 등 포함)
 docker-compose up -d
 ```
 
-다음 서비스들이 시작됩니다:
-- **PostgreSQL** (포트 5432) - 사용자 정책, 팀 관리, 결제 로그
-- **Redis** (포트 6379) - 세션, 토큰 카운터, 정책 캐시
-- **SSO 인증 서비스** (포트 8000) - SSO 로그인, 사용자 프로비저닝, JWT 생성
-- **LiteLLM Proxy** (포트 4000) - JWT/API Key 검증을 통한 LLM 게이트웨이
-- **Vector** (사이드카) - LiteLLM 로그 수집
-- **Kafka** (포트 9092/9093) - 비동기 로깅을 위한 메시지 큐
-- **ClickHouse** (포트 8123, 9000) - 프롬프트 포함 전체 로그 저장 (OLAP)
-- **Batch Worker** - PostgreSQL에 결제 메타데이터를 기록하는 Kafka 컨슈머
-- **Monitoring Worker** - Fallback 알림 및 월간 비용 리포트 생성 (P1)
+**추가 서비스:**
+- **Elasticsearch** (9200) + **Kibana** (5601) - 로그 검색/시각화
+- **Vector** - 로그 수집 및 라우팅
+- **Monitoring Worker** - Fallback 모니터, 월간 리포트
 
 ### 3. 서비스 접근
 
-- **인증 서비스 (웹 UI)**: http://localhost:8000
+**핵심 서비스:**
+- **Auth Service (웹 UI)**: http://localhost:8000
 - **LiteLLM API**: http://localhost:4000
-- **Kibana (로그 분석)**: http://localhost:5601
-- **Redis Commander**: http://localhost:8081 (선택사항)
-- **pgAdmin**: http://localhost:8080 (선택사항)
+
+**UI 도구 (--profile ui 필요):**
+- **Redis Commander**: http://localhost:8081
+- **pgAdmin**: http://localhost:8080
+  - 사용자: admin@dev.local
+  - 비밀번호: dev_admin
+- **Kafka UI**: http://localhost:8082
+
+**서비스 상태 확인:**
+```bash
+# 모든 서비스 상태
+docker-compose -f docker-compose.dev.yml ps
+
+# 특정 서비스 로그
+docker-compose -f docker-compose.dev.yml logs -f litellm
+docker-compose -f docker-compose.dev.yml logs -f auth-service
+
+# 헬스 체크
+curl http://localhost:8000/health  # Auth Service
+curl http://localhost:4000/health/liveliness  # LiteLLM
+```
 
 ### 4. API 키 생성
 
@@ -74,7 +140,11 @@ curl -X POST http://localhost:4000/chat/completions \
 ```
 llm-gateway/
 ├── README.md                          # 이 파일
-├── docker-compose.yml                 # 로컬 개발 환경 설정
+│
+├── docker-compose.dev.yml             # 🚀 소규모 개발/테스트 환경 (권장)
+├── docker-compose.yml                 # 📦 전체 프로덕션 구성
+├── docker-compose.test.yml            # 🧪 최소 단위 테스트용
+│
 ├── config.yaml                        # LiteLLM 설정
 ├── init_db.sql                        # 데이터베이스 스키마
 ├── requirements.txt                   # Python 의존성
@@ -706,6 +776,131 @@ GROUP BY DATE(created_at);
 ```
 
 ## 🛠️ 개발
+
+### Docker Compose 환경 상세
+
+프로젝트는 3가지 Docker Compose 환경을 제공합니다:
+
+#### 1. docker-compose.dev.yml ⭐ (권장)
+
+**용도:** 소규모로 전체 시스템 기능 확인
+
+**특징:**
+- 리소스 최소화 (CPU/메모리 제한)
+- 핵심 서비스만 포함 (10개)
+- UI 도구는 profile로 분리
+- 개발/디버깅에 최적화
+
+**서비스:**
+```
+핵심 (기본):
+├─ PostgreSQL (512MB) - 사용자, 정책, 결제
+├─ Redis (256MB) - 캐시, 세션
+├─ Kafka + Zookeeper (1G) - 메시지 큐
+├─ ClickHouse (1G) - 분석 로그
+├─ LiteLLM (1G) - LLM 게이트웨이
+├─ Auth Service (512MB) - 인증
+├─ PostgreSQL Worker (256MB) - 결제 로그
+└─ ClickHouse Worker (256MB) - 분석 로그
+
+UI (--profile ui):
+├─ Redis Commander - Redis 웹 UI
+├─ pgAdmin - PostgreSQL 웹 UI
+└─ Kafka UI - Kafka 관리
+```
+
+**사용법:**
+```bash
+# 핵심 서비스만
+docker-compose -f docker-compose.dev.yml up -d
+
+# UI 포함
+docker-compose -f docker-compose.dev.yml --profile ui up -d
+
+# 로그 확인
+docker-compose -f docker-compose.dev.yml logs -f litellm
+
+# 중지 (데이터 보존)
+docker-compose -f docker-compose.dev.yml down
+
+# 중지 및 데이터 삭제
+docker-compose -f docker-compose.dev.yml down -v
+```
+
+**권장 시나리오:**
+- ✅ 기능 개발 및 테스트
+- ✅ 전체 시스템 동작 확인
+- ✅ 통합 테스트
+- ✅ 데모 환경
+
+#### 2. docker-compose.yml (전체 프로덕션)
+
+**용도:** 프로덕션과 동일한 전체 구성
+
+**특징:**
+- 모든 서비스 포함 (17개)
+- Elasticsearch, Kibana, Vector 포함
+- 모니터링 워커 포함
+- 리소스 제한 없음
+
+**추가 서비스:**
+```
+dev 환경 + 추가:
+├─ Elasticsearch (2G) - 로그 저장
+├─ Kibana - 로그 시각화
+├─ Vector - 로그 수집/라우팅
+├─ Batch Worker - Elasticsearch 로그
+└─ Monitoring Worker - Fallback 모니터
+```
+
+**사용법:**
+```bash
+docker-compose up -d
+```
+
+**권장 시나리오:**
+- ✅ 프로덕션 배포 전 검증
+- ✅ 성능 테스트 (performance-test/)
+- ✅ Kibana 대시보드 개발
+- ❌ 일상 개발 (무거움)
+
+#### 3. docker-compose.test.yml (단위 테스트)
+
+**용도:** CI/CD 파이프라인, 빠른 테스트
+
+**특징:**
+- 최소 서비스만 (PostgreSQL, Redis)
+- tmpfs 사용 (메모리 기반, 빠름)
+- 데이터 영구 저장 안 함
+- profile로 LiteLLM, Auth 선택 가능
+
+**사용법:**
+```bash
+# 기본 (DB, Redis만)
+docker-compose -f docker-compose.test.yml up -d
+
+# 전체 (LiteLLM, Auth 포함)
+docker-compose -f docker-compose.test.yml --profile full up -d
+```
+
+**권장 시나리오:**
+- ✅ GitHub Actions CI/CD
+- ✅ 빠른 단위 테스트
+- ❌ 통합 테스트 (dev 사용)
+
+#### 환경 비교표
+
+| 항목 | dev | full (yml) | test |
+|------|-----|------------|------|
+| **서비스 수** | 10개 | 17개 | 2-4개 |
+| **메모리** | ~4GB | ~8GB | ~512MB |
+| **시작 시간** | ~2분 | ~5분 | ~30초 |
+| **데이터 보존** | ✅ | ✅ | ❌ (tmpfs) |
+| **Kafka** | ✅ | ✅ | ❌ |
+| **ClickHouse** | ✅ | ✅ | ❌ |
+| **Elasticsearch** | ❌ | ✅ | ❌ |
+| **Kibana** | ❌ | ✅ | ❌ |
+| **UI 도구** | profile | ✅ | ❌ |
 
 ### 로컬에서 인증 서비스 실행
 

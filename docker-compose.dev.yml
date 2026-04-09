@@ -1,0 +1,474 @@
+version: '3.8'
+
+# Development Docker Compose for Full System Testing (Small Scale)
+#
+# Purpose: 전체 시스템 동작 확인 (소규모)
+# Features:
+#   - 모든 핵심 서비스 포함
+#   - 리소스 최소화 (단일 노드, 작은 메모리)
+#   - 빠른 시작 시간
+#   - UI 도구 포함 (Redis Commander, Kibana)
+#
+# Usage:
+#   docker-compose -f docker-compose.dev.yml up -d          # 핵심 서비스만
+#   docker-compose -f docker-compose.dev.yml --profile ui up -d  # UI 포함
+#   docker-compose -f docker-compose.dev.yml down -v        # 전체 정리
+
+services:
+  # ============================================================================
+  # Core Infrastructure
+  # ============================================================================
+
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: llm-gateway-dev-postgres
+    environment:
+      POSTGRES_DB: llm_gateway_dev
+      POSTGRES_USER: dev_user
+      POSTGRES_PASSWORD: dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_dev_data:/var/lib/postgresql/data
+      - ./init_db.sql:/docker-entrypoint-initdb.d/init_db.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dev_user"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+    restart: unless-stopped
+    networks:
+      - llm-dev
+
+  # Redis Cache (Standalone)
+  redis:
+    image: redis:7-alpine
+    container_name: llm-gateway-dev-redis
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_dev_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+    restart: unless-stopped
+    networks:
+      - llm-dev
+
+  # ============================================================================
+  # Message Queue & Workers
+  # ============================================================================
+
+  # Zookeeper (for Kafka)
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: llm-gateway-dev-zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+    volumes:
+      - zookeeper_dev_data:/var/lib/zookeeper/data
+      - zookeeper_dev_logs:/var/lib/zookeeper/log
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+    restart: unless-stopped
+    networks:
+      - llm-dev
+
+  # Kafka (Single Broker)
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: llm-gateway-dev-kafka
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    ports:
+      - "9092:9092"
+      - "9093:9093"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+      KAFKA_LOG_RETENTION_HOURS: 24  # 1 day (dev)
+      KAFKA_COMPRESSION_TYPE: snappy
+      # 메모리 최적화
+      KAFKA_HEAP_OPTS: "-Xmx512M -Xms256M"
+    volumes:
+      - kafka_dev_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "kafka-topics", "--bootstrap-server", "localhost:9092", "--list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+    restart: unless-stopped
+    networks:
+      - llm-dev
+
+  # ============================================================================
+  # Analytics & Storage
+  # ============================================================================
+
+  # ClickHouse (OLAP for Analytics)
+  clickhouse:
+    image: clickhouse/clickhouse-server:23.12-alpine
+    container_name: llm-gateway-dev-clickhouse
+    ports:
+      - "8123:8123"  # HTTP
+      - "9000:9000"  # Native
+    environment:
+      - CLICKHOUSE_DB=llm_gateway_dev
+      - CLICKHOUSE_USER=dev_user
+      - CLICKHOUSE_PASSWORD=dev_password
+      - CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1
+    volumes:
+      - clickhouse_dev_data:/var/lib/clickhouse
+      - ./clickhouse/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+    restart: unless-stopped
+    networks:
+      - llm-dev
+
+  # ============================================================================
+  # Application Services
+  # ============================================================================
+
+  # LiteLLM Proxy
+  litellm:
+    image: ghcr.io/berriai/litellm:main-latest
+    container_name: llm-gateway-dev-litellm
+    command:
+      - --config
+      - /app/config.yaml
+      - --port
+      - "4000"
+    ports:
+      - "4000:4000"
+    environment:
+      # Basic
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-sk-dev-1234}
+      - DATABASE_URL=postgresql://dev_user:dev_password@postgres:5432/llm_gateway_dev
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - STORE_MODEL_IN_DB=True
+
+      # Rate Limiting
+      - ENABLE_RPM_THROTTLING=true
+      - DEFAULT_RPM_LIMIT=12
+
+      # JWT Auth
+      - JWT_ISSUER=llm-gateway-auth-service
+      - JWT_AUDIENCE=llm-gateway-api
+
+      # LLM Provider API Keys
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+
+      # Resource limits
+      - LITELLM_MAX_PARALLEL_REQUESTS=50
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./api.json:/app/api.json:ro
+      - ./custom_callback.py:/app/custom_callback.py:ro
+      - ./litellm_jwt_auth.py:/app/litellm_jwt_auth.py:ro
+      - ./redis_manager.py:/app/redis_manager.py:ro
+      - ./database.py:/app/database.py:ro
+      - ./keys/jwt-public.pem:/app/keys/jwt-public.pem:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4000/health/liveliness"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+    restart: unless-stopped
+    networks:
+      - llm-dev
+
+  # Auth Service
+  auth-service:
+    build:
+      context: ./auth_service
+      dockerfile: Dockerfile
+    container_name: llm-gateway-dev-auth
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./keys/jwt-private.pem:/app/keys/jwt-private.pem:ro
+      - ./keys/jwks.json:/app/keys/jwks.json:ro
+    environment:
+      # Environment
+      - ENVIRONMENT=dev
+      - SSO_MOCK=true
+
+      # Redis
+      - REDIS_URL=redis://redis:6379
+
+      # LiteLLM
+      - LITELLM_PROXY_URL=http://litellm:4000
+      - LITELLM_PUBLIC_URL=http://localhost:4000
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-sk-dev-1234}
+
+      # Session
+      - SESSION_SECRET=dev-session-secret-change-in-prod
+      - SESSION_TTL=3600
+      - AUTH_SERVICE_URL=http://localhost:8000
+
+      # User defaults
+      - DEFAULT_USER_ROLE=internal_user
+
+      # JWT
+      - JWT_SECRET=dev-jwt-secret-change-in-prod
+      - JWT_ISSUER=llm-gateway-auth-service
+      - JWT_AUDIENCE=llm-gateway-api
+
+      # Rate limits
+      - DAILY_TOKEN_BUCKET=6000000
+      - THROTTLED_RPM=12
+    depends_on:
+      redis:
+        condition: service_healthy
+      litellm:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health', timeout=3.0)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+    restart: unless-stopped
+    networks:
+      - llm-dev
+
+  # ============================================================================
+  # Workers (Data Pipeline)
+  # ============================================================================
+
+  # PostgreSQL Billing Worker (Kafka → PostgreSQL)
+  postgres-billing-worker:
+    build:
+      context: ./workers
+      dockerfile: Dockerfile
+    container_name: llm-gateway-dev-postgres-worker
+    command: ["python", "-u", "kafka_postgres_worker.py"]
+    environment:
+      # Kafka
+      - KAFKA_BROKERS=kafka:9092
+      - KAFKA_TOPIC=litellm-logs
+      - KAFKA_GROUP_ID=postgres-billing-worker-dev
+
+      # PostgreSQL
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=llm_gateway_dev
+      - POSTGRES_USER=dev_user
+      - POSTGRES_PASSWORD=dev_password
+
+      # Worker settings
+      - BATCH_SIZE=50
+      - LOG_LEVEL=INFO
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+    restart: unless-stopped
+    networks:
+      - llm-dev
+
+  # ClickHouse Analytics Worker (Kafka → ClickHouse)
+  clickhouse-analytics-worker:
+    build:
+      context: ./workers
+      dockerfile: Dockerfile
+    container_name: llm-gateway-dev-clickhouse-worker
+    command: ["python", "-u", "kafka_clickhouse_worker.py"]
+    environment:
+      # Kafka
+      - KAFKA_BROKERS=kafka:9092
+      - KAFKA_TOPIC=litellm-logs
+      - KAFKA_GROUP_ID=clickhouse-analytics-worker-dev
+
+      # ClickHouse
+      - CLICKHOUSE_URL=http://clickhouse:8123
+      - CLICKHOUSE_DB=llm_gateway_dev
+      - CLICKHOUSE_USER=dev_user
+      - CLICKHOUSE_PASSWORD=dev_password
+
+      # Worker settings
+      - BATCH_SIZE=500
+      - LOG_LEVEL=INFO
+    depends_on:
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+    restart: unless-stopped
+    networks:
+      - llm-dev
+
+  # ============================================================================
+  # UI Tools (Optional - use --profile ui to start)
+  # ============================================================================
+
+  # Redis Commander (Redis Web UI)
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    container_name: llm-gateway-dev-redis-ui
+    environment:
+      - REDIS_HOSTS=local:redis:6379
+    ports:
+      - "8081:8081"
+    depends_on:
+      - redis
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 128M
+    restart: unless-stopped
+    networks:
+      - llm-dev
+    profiles:
+      - ui
+
+  # pgAdmin (PostgreSQL Web UI)
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: llm-gateway-dev-pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@dev.local
+      PGADMIN_DEFAULT_PASSWORD: dev_admin
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+    ports:
+      - "8080:80"
+    volumes:
+      - pgadmin_dev_data:/var/lib/pgadmin
+    depends_on:
+      - postgres
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+    restart: unless-stopped
+    networks:
+      - llm-dev
+    profiles:
+      - ui
+
+  # Kafka UI (Kafka Management)
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: llm-gateway-dev-kafka-ui
+    ports:
+      - "8082:8080"
+    environment:
+      - KAFKA_CLUSTERS_0_NAME=dev-cluster
+      - KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS=kafka:9092
+      - KAFKA_CLUSTERS_0_ZOOKEEPER=zookeeper:2181
+    depends_on:
+      - kafka
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+    restart: unless-stopped
+    networks:
+      - llm-dev
+    profiles:
+      - ui
+
+networks:
+  llm-dev:
+    driver: bridge
+
+volumes:
+  postgres_dev_data:
+    driver: local
+  redis_dev_data:
+    driver: local
+  zookeeper_dev_data:
+    driver: local
+  zookeeper_dev_logs:
+    driver: local
+  kafka_dev_data:
+    driver: local
+  clickhouse_dev_data:
+    driver: local
+  pgadmin_dev_data:
+    driver: local
