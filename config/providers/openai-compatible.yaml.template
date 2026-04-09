@@ -5,7 +5,8 @@
 provider:
   name: custom-openai-compatible
   display_name: "Custom OpenAI Compatible"
-  api_key_env: CUSTOM_API_KEY  # Or set to "none" if no auth
+  api_key_env: CUSTOM_API_KEY   # Environment variable for API key
+  api_key_required: false        # Set to true if API key is required
   description: "Generic OpenAI-compatible API endpoint"
 
 models:
@@ -18,8 +19,8 @@ models:
       # Your custom endpoint (change this!)
       api_base: http://your-server:8000/v1
 
-      # API key (use "none" if not required)
-      api_key: os.environ/CUSTOM_API_KEY
+      # API key (uncomment if required)
+      # api_key: os.environ/CUSTOM_API_KEY
 
     model_info:
       max_tokens: 32768

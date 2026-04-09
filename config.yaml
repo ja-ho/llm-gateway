@@ -64,6 +64,39 @@ model_list:
     output_cost_per_token: 1.5e-05
     supports_function_calling: true
     supports_vision: true
+- model_name: llama3.1-8b
+  litellm_params:
+    model: openai/llama3.1:8b
+    api_base: http://localhost:11434/v1
+  model_info:
+    max_tokens: 128000
+    max_output_tokens: 4096
+    input_cost_per_token: 0.0
+    output_cost_per_token: 0.0
+    supports_function_calling: true
+    supports_vision: false
+- model_name: llama3.1-70b
+  litellm_params:
+    model: openai/llama3.1:70b
+    api_base: http://localhost:11434/v1
+  model_info:
+    max_tokens: 128000
+    max_output_tokens: 4096
+    input_cost_per_token: 0.0
+    output_cost_per_token: 0.0
+    supports_function_calling: true
+    supports_vision: false
+- model_name: mistral-7b
+  litellm_params:
+    model: openai/mistral:7b
+    api_base: http://localhost:11434/v1
+  model_info:
+    max_tokens: 32768
+    max_output_tokens: 4096
+    input_cost_per_token: 0.0
+    output_cost_per_token: 0.0
+    supports_function_calling: false
+    supports_vision: false
 litellm_settings:
   callbacks:
   - custom_callback.TokenBucketLimiter

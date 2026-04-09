@@ -88,6 +88,23 @@ providers:
     config_file: providers/groq.yaml
     description: "Groq - Ultra-fast inference"
 
+  # === OpenAI-Compatible Providers ===
+
+  ollama:
+    enabled: true     # OK ACTIVE (3 models loaded)
+    config_file: providers/ollama.yaml
+    description: "Ollama - Local LLM server (no API key needed)"
+
+  vllm:
+    enabled: false  # -- Available (2 models)
+    config_file: providers/vllm.yaml
+    description: "vLLM - Self-hosted server"
+
+  together:
+    enabled: false  # -- Available (4 models)
+    config_file: providers/together.yaml
+    description: "Together AI - Cloud inference"
+
 # === Load Strategy ===
 # How to load provider configurations
 load_strategy:

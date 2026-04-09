@@ -4,7 +4,8 @@
 provider:
   name: ollama
   display_name: "Ollama"
-  api_key_env: OLLAMA_API_KEY  # Optional, set to "none" if no auth needed
+  api_key_env: OLLAMA_API_KEY  # Optional for custom auth
+  api_key_required: false       # Local server, no auth needed by default
   description: "Local LLM server with OpenAI-compatible API"
 
 models:
@@ -13,7 +14,7 @@ models:
     litellm_params:
       model: openai/llama3.1:8b
       api_base: http://localhost:11434/v1  # Ollama default endpoint
-      api_key: os.environ/OLLAMA_API_KEY   # Can be "none" for local
+      # No api_key needed for local Ollama server
 
     model_info:
       max_tokens: 128000
@@ -28,7 +29,7 @@ models:
     litellm_params:
       model: openai/llama3.1:70b
       api_base: http://localhost:11434/v1
-      api_key: os.environ/OLLAMA_API_KEY
+      # No api_key needed for local Ollama server
 
     model_info:
       max_tokens: 128000
@@ -43,7 +44,7 @@ models:
     litellm_params:
       model: openai/mistral:7b
       api_base: http://localhost:11434/v1
-      api_key: os.environ/OLLAMA_API_KEY
+      # No api_key needed for local Ollama server
 
     model_info:
       max_tokens: 32768

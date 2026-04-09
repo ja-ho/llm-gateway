@@ -98,17 +98,20 @@ class ConfigBuilder:
         # Check API key availability
         provider_info = provider_config.get('provider', {})
         api_key_env = provider_info.get('api_key_env')
+        api_key_required = provider_info.get('api_key_required', True)  # Default: required
 
-        if not api_key_env:
-            print(f"WARNING: No api_key_env specified for {provider_name}")
-            self.skipped_providers.append((provider_name, "No api_key_env specified"))
+        # If API key is explicitly marked as not required, skip validation
+        if not api_key_required or not api_key_env:
+            # API key is optional (e.g., local servers like Ollama)
+            print(f"[OK] Loaded {provider_name}: {len(provider_config.get('models', []))} models (no API key required)")
+            models = provider_config.get('models', [])
             self.provider_status[provider_name] = {
                 'enabled': is_enabled,
-                'loaded': False,
-                'model_count': len(provider_config.get('models', [])),
-                'reason': 'No api_key_env specified'
+                'loaded': True,
+                'model_count': len(models),
+                'reason': None
             }
-            return []
+            return models
 
         # Check if API key is actually set in environment
         if not self.check_api_key(api_key_env):
@@ -259,8 +262,12 @@ class ConfigBuilder:
                 provider_yaml = self.load_yaml(provider_path)
                 provider_info = provider_yaml.get('provider', {})
                 api_key_env = provider_info.get('api_key_env')
+                api_key_required = provider_info.get('api_key_required', True)
 
-                if api_key_env and self.check_api_key(api_key_env):
+                # If API key is not required (local servers)
+                if not api_key_required or not api_key_env:
+                    active_providers.append((provider_name, model_count))
+                elif api_key_env and self.check_api_key(api_key_env):
                     # Check secret key if needed
                     secret_key_env = provider_info.get('secret_key_env')
                     if secret_key_env and not self.check_api_key(secret_key_env):

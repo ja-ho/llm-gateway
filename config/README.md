@@ -273,20 +273,22 @@ docker-compose restart litellm  # 재시작
    provider:
      name: ollama
      display_name: "Ollama"
-     api_key_env: OLLAMA_API_KEY  # "none" if no auth needed
+     api_key_env: OLLAMA_API_KEY   # 환경 변수 이름 (선택적)
+     api_key_required: false        # 로컬 서버는 인증 불필요
 
    models:
      - model_name: llama3.1-8b
        litellm_params:
          model: openai/llama3.1:8b           # openai/ 프리픽스 필수
          api_base: http://localhost:11434/v1  # 커스텀 엔드포인트
-         api_key: os.environ/OLLAMA_API_KEY  # Or "none"
+         # api_key 생략 - 로컬 서버는 불필요
    ```
 
 3. **핵심 파라미터:**
    - `model: openai/<model-name>` - openai/ 프리픽스 필수
    - `api_base` - 커스텀 API 엔드포인트
-   - `api_key` - 필요 시 설정, 불필요하면 "none"
+   - `api_key_required: false` - API 키 불필요 (로컬 서버 등)
+   - `api_key` - 필요한 경우만 설정
 
 **방법 2: 기존 예시 사용**
 

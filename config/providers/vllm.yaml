@@ -5,6 +5,7 @@ provider:
   name: vllm
   display_name: "vLLM"
   api_key_env: VLLM_API_KEY  # Optional, depends on your setup
+  api_key_required: false     # Usually no auth for self-hosted
   description: "Self-hosted vLLM server with OpenAI-compatible API"
 
 models:
@@ -13,7 +14,7 @@ models:
     litellm_params:
       model: openai/meta-llama/Meta-Llama-3.1-8B-Instruct
       api_base: http://your-vllm-server:8000/v1  # Change to your vLLM server
-      api_key: os.environ/VLLM_API_KEY
+      # api_key: os.environ/VLLM_API_KEY  # Uncomment if your setup requires auth
 
     model_info:
       max_tokens: 128000
@@ -28,7 +29,7 @@ models:
     litellm_params:
       model: openai/mistralai/Mistral-7B-Instruct-v0.2
       api_base: http://your-vllm-server:8000/v1
-      api_key: os.environ/VLLM_API_KEY
+      # api_key: os.environ/VLLM_API_KEY  # Uncomment if your setup requires auth
 
     model_info:
       max_tokens: 32768
