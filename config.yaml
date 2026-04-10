@@ -99,11 +99,11 @@ model_list:
     supports_vision: false
 litellm_settings:
   callbacks:
-  - custom_callback.EnterpriseTokenLoggerEnhanced
+  - custom_callback.proxy_handler_instance
   success_callback:
-  - custom_callback.EnterpriseTokenLoggerEnhanced
+  - custom_callback.proxy_handler_instance
   failure_callback:
-  - custom_callback.EnterpriseTokenLoggerEnhanced
+  - custom_callback.proxy_handler_instance
   num_retries: 3
   request_timeout: 600
   stream: true
