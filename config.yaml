@@ -116,7 +116,7 @@ litellm_settings:
     ttl: 3600
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
-  database_url: sqlite:///litellm.db
+  database_url: os.environ/DATABASE_URL
   proxy_server_url: http://0.0.0.0:4000
   set_verbose: true
 router_settings:

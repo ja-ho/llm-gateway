@@ -76,7 +76,7 @@ ALTER TABLE llm_gateway.llm_usage_logs ADD INDEX IF NOT EXISTS idx_session_id se
 -- TTL: Keep data for 1 year, then move to cold storage
 ALTER TABLE llm_gateway.llm_usage_logs MODIFY TTL date + INTERVAL 365 DAY;
 
-COMMENT ON TABLE llm_gateway.llm_usage_logs IS 'LLM API request logs with token usage and cost tracking';
+ALTER TABLE llm_gateway.llm_usage_logs MODIFY COMMENT 'LLM API request logs with token usage and cost tracking';
 
 -- ============================================================================
 -- Table 2: Session Events
@@ -118,7 +118,7 @@ ALTER TABLE llm_gateway.session_events ADD INDEX IF NOT EXISTS idx_user_id user_
 -- TTL: Keep for 6 months
 ALTER TABLE llm_gateway.session_events MODIFY TTL date + INTERVAL 180 DAY;
 
-COMMENT ON TABLE llm_gateway.session_events IS 'User session tracking with duration and activity metrics';
+ALTER TABLE llm_gateway.session_events MODIFY COMMENT 'User session tracking with duration and activity metrics';
 
 -- ============================================================================
 -- Table 3: Audit Events
@@ -180,7 +180,7 @@ ALTER TABLE llm_gateway.audit_events ADD INDEX IF NOT EXISTS idx_endpoint endpoi
 -- TTL: Keep for 1 year (compliance requirement)
 ALTER TABLE llm_gateway.audit_events MODIFY TTL date + INTERVAL 365 DAY;
 
-COMMENT ON TABLE llm_gateway.audit_events IS 'Audit trail for tool permissions, executions, and API requests';
+ALTER TABLE llm_gateway.audit_events MODIFY COMMENT 'Audit trail for tool permissions, executions, and API requests';
 
 -- ============================================================================
 -- Table 4: Code Activity
@@ -234,7 +234,7 @@ ALTER TABLE llm_gateway.code_activity ADD INDEX IF NOT EXISTS idx_repository rep
 -- TTL: Keep for 1 year
 ALTER TABLE llm_gateway.code_activity MODIFY TTL date + INTERVAL 365 DAY;
 
-COMMENT ON TABLE llm_gateway.code_activity IS 'Code modifications and git activity tracking';
+ALTER TABLE llm_gateway.code_activity MODIFY COMMENT 'Code modifications and git activity tracking';
 
 -- ============================================================================
 -- Materialized Views for Common Aggregations

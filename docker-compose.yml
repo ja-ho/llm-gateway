@@ -45,11 +45,11 @@ services:
   litellm:
     image: ghcr.io/berriai/litellm:main-latest
     container_name: llm-gateway-litellm
+    entrypoint: ["/bin/sh", "-c"]
     command:
-      - --config
-      - /app/config.yaml
-      - --port
-      - "4000"
+      - |
+        pip install asyncpg redis[hiredis] PyJWT[crypto] cryptography &&
+        exec litellm --config /app/config.yaml --port 4000
     ports:
       - "4000:4000"
     environment:
