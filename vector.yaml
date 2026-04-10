@@ -14,7 +14,8 @@ transforms:
     inputs:
       - litellm_docker
     source: |
-      . = parse_json(.message) ?? abort
+      if !is_json(.message) { abort }
+      . = parse_json!(.message)
       .vector_timestamp = now()
       .source_host = get_hostname!()
 
