@@ -294,7 +294,7 @@ services:
       dockerfile_inline: |
         FROM python:3.11-slim
         WORKDIR /app
-        RUN pip install --no-cache-dir kafka-python elasticsearch asyncpg
+        RUN pip install --no-cache-dir kafka-python elasticsearch==8.11.1 asyncpg
         COPY tools/batch_worker.py /app/
         CMD ["python", "batch_worker.py"]
     container_name: llm-gateway-batch-worker
