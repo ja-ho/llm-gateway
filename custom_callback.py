@@ -100,7 +100,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 await self._initialize()
 
             # Extract Virtual API Key from request
-            api_key = user_api_key_dict.get("api_key", "")
+            api_key = getattr(user_api_key_dict, "api_key", "") or ""
             if not api_key:
                 logger.warning("Missing API key in request")
                 raise HTTPException(status_code=401, detail="Missing API key")
