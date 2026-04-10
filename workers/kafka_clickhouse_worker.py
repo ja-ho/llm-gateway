@@ -71,7 +71,7 @@ class ClickHouseAnalyticsWorker:
         self.http_client = httpx.AsyncClient(
             base_url=self.clickhouse_url,
             timeout=30.0,
-            auth=(self.clickhouse_user, self.clickhouse_password) if self.clickhouse_password else None
+            params={"user": self.clickhouse_user, "password": self.clickhouse_password}
         )
 
         # Test ClickHouse connection
