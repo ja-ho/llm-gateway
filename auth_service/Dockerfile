@@ -2,18 +2,15 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install dependencies
-RUN pip install --no-cache-dir \
-    fastapi==0.109.0 \
-    uvicorn[standard]==0.27.0 \
-    redis==5.0.1 \
-    httpx==0.26.0 \
-    pydantic==2.5.3 \
-    pydantic-settings==2.1.0 \
-    python-multipart==0.0.6
+# Copy and install dependencies first (for better caching)
+COPY auth_service/requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir --trusted-host pypi.org --trusted-host files.pythonhosted.org -r requirements.txt
 
-# Copy application code
-COPY . /app/
+# Copy shared dependencies from root
+COPY database.py /app/database.py
+
+# Copy application code to preserve package structure
+COPY auth_service /app/auth_service/
 
 # Expose port
 EXPOSE 8000

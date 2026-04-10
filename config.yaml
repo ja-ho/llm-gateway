@@ -99,11 +99,11 @@ model_list:
     supports_vision: false
 litellm_settings:
   callbacks:
-  - custom_callback.TokenBucketLimiter
+  - custom_callback.EnterpriseTokenLoggerEnhanced
   success_callback:
-  - custom_callback.TokenBucketLimiter
+  - custom_callback.EnterpriseTokenLoggerEnhanced
   failure_callback:
-  - custom_callback.TokenBucketLimiter
+  - custom_callback.EnterpriseTokenLoggerEnhanced
   num_retries: 3
   request_timeout: 600
   stream: true

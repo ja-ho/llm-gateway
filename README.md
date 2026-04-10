@@ -478,6 +478,7 @@ llm-gateway/
 - **[프로바이더 설정 가이드](config/README.md)** - LLM 프로바이더 관리 ⭐ 신규
 - **[Redis Cluster 가이드](docs/redis-cluster.md)** - 10K+ 사용자 확장 가이드 ⭐ 신규
 - **[Kafka Workers 가이드](workers/README.md)** - 비동기 데이터 처리 ⭐ 신규
+- **[인증 아키텍처](docs/AUTHENTICATION_ARCHITECTURE.md)** - Custom Callback & JWT 인증 설계 ⭐ 신규
 - **[SSO 서비스 가이드](docs/SSO_SERVICE.md)** - SSO 통합 및 JWT 아키텍처
 - **[팀 관리](docs/TEAM_MANAGEMENT.md)** - 팀 기반 정책 및 권한
 - **[다음 단계](docs/NEXT_STEPS.md)** - 배포 체크리스트 및 프로덕션 설정

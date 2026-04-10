@@ -5,8 +5,9 @@ from fastapi import APIRouter, Request, Depends
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from auth_service.models import UserSession
-from auth_service.services import SessionService, LiteLLMClient
-from auth_service.dependencies import get_session_cookie, get_session_service, get_litellm_client, get_current_user
+from auth_service.services import SessionService
+from auth_service.services.database_client import DatabaseClient
+from auth_service.dependencies import get_session_cookie, get_session_service, get_database_client, get_current_user
 from auth_service.utils import get_redis
 from auth_service.config import settings
 
@@ -193,12 +194,12 @@ async def index(
 async def dashboard(
     request: Request,
     user: UserSession = Depends(get_current_user),
-    litellm_client: LiteLLMClient = Depends(get_litellm_client),
+    db_client: DatabaseClient = Depends(get_database_client),
 ):
     """User dashboard"""
     # Get usage stats
     try:
-        usage_data = await litellm_client.get_daily_usage(user.user_id)
+        usage_data = await db_client.get_daily_usage(user.user_id)
     except Exception:
         usage_data = []
 
@@ -278,7 +279,7 @@ async def dashboard(
 
 
 @router.get("/health")
-async def health(litellm_client: LiteLLMClient = Depends(get_litellm_client)):
+async def health(db_client: DatabaseClient = Depends(get_database_client)):
     """Health check endpoint"""
     # Check Redis
     try:
@@ -288,12 +289,12 @@ async def health(litellm_client: LiteLLMClient = Depends(get_litellm_client)):
     except Exception:
         redis_ok = False
 
-    # Check LiteLLM
-    litellm_ok = await litellm_client.health_check()
+    # Check PostgreSQL
+    postgres_ok = await db_client.health_check()
 
     return {
-        "status": "healthy" if (redis_ok and litellm_ok) else "degraded",
+        "status": "healthy" if (redis_ok and postgres_ok) else "degraded",
         "redis_connected": redis_ok,
-        "litellm_connected": litellm_ok,
+        "postgres_connected": postgres_ok,
         "version": "2.0.0",
     }

@@ -36,6 +36,13 @@ class Settings(BaseSettings):
     # Redis
     redis_url: str = Field(default="redis://localhost:6379", env="REDIS_URL")
 
+    # PostgreSQL
+    postgres_host: str = Field(default="localhost", env="POSTGRES_HOST")
+    postgres_port: int = Field(default=5432, env="POSTGRES_PORT")
+    postgres_db: str = Field(default="llm_gateway", env="POSTGRES_DB")
+    postgres_user: str = Field(default="postgres", env="POSTGRES_USER")
+    postgres_password: str = Field(default="", env="POSTGRES_PASSWORD")
+
     # LiteLLM
     litellm_proxy_url: str = Field(default="http://localhost:4000", env="LITELLM_PROXY_URL")
     litellm_public_url: Optional[str] = Field(default=None, env="LITELLM_PUBLIC_URL")

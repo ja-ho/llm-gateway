@@ -219,10 +219,7 @@ async def block_user(
     Use case: Malicious user detection, security incident response
     """
     # Import here to avoid circular dependency
-    import sys
-    import os
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-    from database_v2 import db_manager
+    from database import db_manager
 
     redis = await get_redis()
 
@@ -276,10 +273,7 @@ async def unblock_user(
     user: UserSession = Depends(require_admin),
 ):
     """Admin: Unblock user (restore access)"""
-    import sys
-    import os
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-    from database_v2 import db_manager
+    from database import db_manager
 
     redis = await get_redis()
 
@@ -332,10 +326,7 @@ async def update_user_limit(
     2. Invalidate Redis cache
     3. New limit applies on next request
     """
-    import sys
-    import os
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-    from database_v2 import db_manager
+    from database import db_manager
 
     redis = await get_redis()
 
@@ -382,10 +373,7 @@ async def list_agents(
     user: UserSession = Depends(require_admin),
 ):
     """Admin: List all agents with their policies"""
-    import sys
-    import os
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-    from database_v2 import db_manager
+    from database import db_manager
 
     if not db_manager.pool:
         await db_manager.initialize()
@@ -404,10 +392,7 @@ async def get_agent(
     user: UserSession = Depends(require_admin),
 ):
     """Admin: Get agent details"""
-    import sys
-    import os
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-    from database_v2 import db_manager
+    from database import db_manager
 
     if not db_manager.pool:
         await db_manager.initialize()
@@ -442,10 +427,7 @@ async def create_agent(
         - UC 1.2: Create external model agent with BLOCK policy
         - UC 1.5: Create internal model agent with FALLBACK policy
     """
-    import sys
-    import os
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-    from database_v2 import db_manager
+    from database import db_manager
 
     if not db_manager.pool:
         await db_manager.initialize()
@@ -498,10 +480,7 @@ async def update_agent_policy(
 
     Note: After update, invalidate Redis caches for all users under this agent
     """
-    import sys
-    import os
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-    from database_v2 import db_manager
+    from database import db_manager
 
     redis = await get_redis()
 
@@ -557,10 +536,7 @@ async def block_agent(
         - Kill switch for entire agent (e.g., block all Slack bot requests)
         - Security incident response
     """
-    import sys
-    import os
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-    from database_v2 import db_manager
+    from database import db_manager
 
     redis = await get_redis()
 
@@ -623,10 +599,7 @@ async def list_policies(
     user: UserSession = Depends(require_admin),
 ):
     """Admin: List all usage policies"""
-    import sys
-    import os
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-    from database_v2 import db_manager
+    from database import db_manager
 
     if not db_manager.pool:
         await db_manager.initialize()
@@ -645,10 +618,7 @@ async def get_policy(
     user: UserSession = Depends(require_admin),
 ):
     """Admin: Get policy details"""
-    import sys
-    import os
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-    from database_v2 import db_manager
+    from database import db_manager
 
     if not db_manager.pool:
         await db_manager.initialize()
@@ -681,10 +651,7 @@ async def create_policy(
         over_limit_action: 'BLOCK' or 'FALLBACK'
         fallback_model: Model to fallback to (required if FALLBACK)
     """
-    import sys
-    import os
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-    from database_v2 import db_manager
+    from database import db_manager
 
     if not db_manager.pool:
         await db_manager.initialize()
@@ -745,10 +712,7 @@ async def update_policy(
 
     Note: After update, invalidate all policy caches
     """
-    import sys
-    import os
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-    from database_v2 import db_manager
+    from database import db_manager
 
     redis = await get_redis()
 
@@ -809,10 +773,7 @@ async def delete_policy(
 
     Note: Will fail if policy is in use by agents/users
     """
-    import sys
-    import os
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-    from database_v2 import db_manager
+    from database import db_manager
 
     if not db_manager.pool:
         await db_manager.initialize()
@@ -851,10 +812,7 @@ async def assign_user_to_agent(
 
     This updates the user's agent_id, so the user inherits agent's policy
     """
-    import sys
-    import os
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-    from database_v2 import db_manager
+    from database import db_manager
 
     redis = await get_redis()
 
@@ -908,10 +866,7 @@ async def get_user_agent(
     user: UserSession = Depends(require_admin),
 ):
     """Admin: Get user's current agent"""
-    import sys
-    import os
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-    from database_v2 import db_manager
+    from database import db_manager
 
     if not db_manager.pool:
         await db_manager.initialize()
@@ -960,10 +915,7 @@ async def agents_management_page(
     user: UserSession = Depends(require_admin),
 ):
     """Admin: Agents management page (Web UI)"""
-    import sys
-    import os
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-    from database_v2 import db_manager
+    from database import db_manager
 
     if not db_manager.pool:
         await db_manager.initialize()
@@ -1089,10 +1041,7 @@ async def policies_management_page(
     user: UserSession = Depends(require_admin),
 ):
     """Admin: Policies management page (Web UI)"""
-    import sys
-    import os
-    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
-    from database_v2 import db_manager
+    from database import db_manager
 
     if not db_manager.pool:
         await db_manager.initialize()

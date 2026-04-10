@@ -5,7 +5,7 @@ Enables CLI tools to authenticate without browser interaction
 
 from fastapi import APIRouter, HTTPException, Depends, Form
 from fastapi.responses import HTMLResponse
-import aioredis
+import redis.asyncio as aioredis
 import secrets
 import string
 import json

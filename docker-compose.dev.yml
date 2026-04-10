@@ -285,6 +285,13 @@ services:
       # Redis
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
 
+      # PostgreSQL
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=${POSTGRES_DB:-llm_gateway_dev}
+      - POSTGRES_USER=${POSTGRES_USER:-dev_user}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-dev_password}
+
       # LiteLLM
       - LITELLM_PROXY_URL=http://litellm:4000
       - LITELLM_PUBLIC_URL=${LITELLM_PUBLIC_URL:-http://localhost:4001}
@@ -307,6 +314,8 @@ services:
       - DAILY_TOKEN_BUCKET=${DAILY_TOKEN_BUCKET:-6000000}
       - THROTTLED_RPM=${THROTTLED_RPM:-12}
     depends_on:
+      postgres:
+        condition: service_healthy
       redis:
         condition: service_healthy
       # litellm dependency removed - using retry logic in code instead

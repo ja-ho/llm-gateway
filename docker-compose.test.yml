@@ -1,5 +1,3 @@
-version: '3.8'
-
 # Lightweight Docker Compose for Integration Testing
 # Only essential services, optimized for speed
 
@@ -49,7 +47,7 @@ services:
     container_name: llm-gateway-litellm-test
     command:
       - --config
-      - /app/config.yaml
+      - /app/config.test.yaml
       - --port
       - "4000"
     ports:
@@ -79,12 +77,7 @@ services:
       - MINIMAX_API_KEY=test-minimax-key
       - MINIMAX_GROUP_ID=test-group-id
     volumes:
-      - ./config.yaml:/app/config.yaml:ro
-      - ./custom_callback.py:/app/custom_callback.py:ro
-      - ./litellm_jwt_auth.py:/app/litellm_jwt_auth.py:ro
-      - ./redis_manager.py:/app/redis_manager.py:ro
-      - ./database.py:/app/database.py:ro
-      - ./keys/jwt-public.pem:/app/keys/jwt-public.pem:ro
+      - ./config.test.yaml:/app/config.test.yaml:ro
     depends_on:
       postgres-test:
         condition: service_healthy
@@ -104,8 +97,8 @@ services:
   # Auth Service - Test Instance (Optional)
   auth-service-test:
     build:
-      context: ./auth_service
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: auth_service/Dockerfile
     container_name: llm-gateway-auth-test
     ports:
       - "8001:8000"  # Different port
@@ -113,6 +106,11 @@ services:
       - ENVIRONMENT=test
       - SSO_MOCK=true
       - REDIS_URL=redis://redis-test:6379
+      - POSTGRES_HOST=postgres-test
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=llm_gateway_test
+      - POSTGRES_USER=test_user
+      - POSTGRES_PASSWORD=test_password
       - LITELLM_PROXY_URL=http://litellm-test:4000
       - LITELLM_MASTER_KEY=test-master-key
       - SESSION_SECRET=test-session-secret
@@ -125,6 +123,8 @@ services:
       - ./keys/jwt-private.pem:/app/keys/jwt-private.pem:ro
       - ./keys/jwks.json:/app/keys/jwks.json:ro
     depends_on:
+      postgres-test:
+        condition: service_healthy
       redis-test:
         condition: service_healthy
       # litellm-test dependency removed - using retry logic in code instead
