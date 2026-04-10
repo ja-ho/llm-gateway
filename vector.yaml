@@ -165,10 +165,6 @@ sinks:
       max_events: 1000    # Batch 1k events
       timeout_secs: 5     # Or every 5 seconds
 
-    # Encoding
-    encoding:
-      codec: json
-
     # Buffer settings
     buffer:
       type: disk
