@@ -1,0 +1,75 @@
+# Zhipu AI (ChatGLM) Models
+# Documentation: https://open.bigmodel.cn/dev/api
+# API Key: ZHIPUAI_API_KEY
+
+provider:
+  name: zhipuai
+  display_name: "Zhipu AI (ChatGLM)"
+  api_key_env: ZHIPUAI_API_KEY
+  description: "GLM series by Zhipu AI - Strong Chinese language capabilities"
+
+models:
+  # GLM-4 (Latest, Most Capable)
+  - model_name: glm-4
+    litellm_params:
+      model: zhipuai/glm-4
+      api_key: os.environ/ZHIPUAI_API_KEY
+    model_info:
+      max_tokens: 128000
+      max_output_tokens: 4096
+      input_cost_per_token: 0.0000015   # ¥0.10 per 1K tokens
+      output_cost_per_token: 0.0000015
+      supports_function_calling: true
+      supports_vision: false
+
+  # GLM-4-Air (Fast, Cost-Effective)
+  - model_name: glm-4-air
+    litellm_params:
+      model: zhipuai/glm-4-air
+      api_key: os.environ/ZHIPUAI_API_KEY
+    model_info:
+      max_tokens: 128000
+      max_output_tokens: 4096
+      input_cost_per_token: 0.00000015  # ¥0.01 per 1K tokens
+      output_cost_per_token: 0.00000015
+      supports_function_calling: true
+      supports_vision: false
+
+  # GLM-4-Flash (Ultra Fast)
+  - model_name: glm-4-flash
+    litellm_params:
+      model: zhipuai/glm-4-flash
+      api_key: os.environ/ZHIPUAI_API_KEY
+    model_info:
+      max_tokens: 128000
+      max_output_tokens: 4096
+      input_cost_per_token: 0           # Free tier available
+      output_cost_per_token: 0
+      supports_function_calling: true
+      supports_vision: false
+
+  # GLM-4V (Vision Model)
+  - model_name: glm-4v
+    litellm_params:
+      model: zhipuai/glm-4v
+      api_key: os.environ/ZHIPUAI_API_KEY
+    model_info:
+      max_tokens: 128000
+      max_output_tokens: 4096
+      input_cost_per_token: 0.0000015
+      output_cost_per_token: 0.0000015
+      supports_function_calling: false
+      supports_vision: true
+
+  # GLM-3-Turbo (Legacy)
+  - model_name: glm-3-turbo
+    litellm_params:
+      model: zhipuai/glm-3-turbo
+      api_key: os.environ/ZHIPUAI_API_KEY
+    model_info:
+      max_tokens: 32768
+      max_output_tokens: 4096
+      input_cost_per_token: 0.0000005
+      output_cost_per_token: 0.0000005
+      supports_function_calling: true
+      supports_vision: false

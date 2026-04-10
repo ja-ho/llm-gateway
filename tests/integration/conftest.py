@@ -41,11 +41,41 @@ def docker_services_minimal(docker_compose_file):
     Use this for tests that only need database/cache.
     Fast startup (~5 seconds).
     """
-    # Services should already be running
-    print("\n⏳ Waiting for services to be healthy...")
-    time.sleep(3)
+    # Start services
+    print("\n🚀 Starting test services (PostgreSQL + Redis)...")
+    subprocess.run(
+        ["docker-compose", "-f", str(docker_compose_file), "up", "-d", "postgres-test", "redis-test"],
+        check=True,
+        capture_output=True
+    )
 
-    print("\n✅ Minimal services are ready (PostgreSQL + Redis)")
+    # Wait for services to be healthy (check healthcheck status)
+    print("\n⏳ Waiting for services to be healthy...")
+    max_wait = 30
+    start = time.time()
+
+    while time.time() - start < max_wait:
+        result = subprocess.run(
+            ["docker", "ps", "--filter", "name=llm-gateway-postgres-test", "--filter", "health=healthy", "--format", "{{.Names}}"],
+            capture_output=True,
+            text=True
+        )
+        postgres_healthy = "postgres-test" in result.stdout
+
+        result = subprocess.run(
+            ["docker", "ps", "--filter", "name=llm-gateway-redis-test", "--filter", "health=healthy", "--format", "{{.Names}}"],
+            capture_output=True,
+            text=True
+        )
+        redis_healthy = "redis-test" in result.stdout
+
+        if postgres_healthy and redis_healthy:
+            print("\n✅ Minimal services are ready (PostgreSQL + Redis)")
+            break
+
+        time.sleep(1)
+    else:
+        raise RuntimeError("Services failed to become healthy within 30 seconds")
 
     yield
 
@@ -88,7 +118,7 @@ def docker_services_full(docker_compose_file):
         )
 
         # Check health of all services
-        if result.stdout.count("healthy") >= 4:  # All 4 services healthy
+        if result.stdout and result.stdout.count("healthy") >= 4:  # All 4 services healthy
             print("\n✅ Full services are ready")
             break
 

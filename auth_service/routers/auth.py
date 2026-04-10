@@ -7,9 +7,9 @@ from fastapi.responses import RedirectResponse, HTMLResponse, JSONResponse
 import redis.asyncio as aioredis
 
 from auth_service.config import settings
-from auth_service.services import SessionService, SSOService, LiteLLMClient
+from auth_service.services import SessionService, SSOService
 from auth_service.utils import get_redis
-from auth_service.dependencies import get_session_cookie, get_session_service, get_litellm_client
+from auth_service.dependencies import get_session_cookie, get_session_service
 from auth_service.jwt_generator import get_jwt_generator
 from database import db_manager
 
@@ -22,7 +22,6 @@ router = APIRouter(prefix="/auth", tags=["authentication"])
 async def sso_redirect(
     redis: aioredis.Redis = Depends(get_redis),
     session_service: SessionService = Depends(get_session_service),
-    litellm_client: LiteLLMClient = Depends(get_litellm_client),
 ):
     """Redirect to SSO login page or auto-login (mock mode)"""
 
@@ -44,7 +43,6 @@ async def sso_redirect(
         )
 
         # Fetch fresh user info from DB (to get team_id)
-        from database_v2 import db_manager
         db_user = await db_manager.get_user_policy(user_id)
 
         # Determine JWT expiry based on role (security-based)
@@ -107,7 +105,6 @@ async def sso_callback(
     state: str = "",
     redis: aioredis.Redis = Depends(get_redis),
     session_service: SessionService = Depends(get_session_service),
-    litellm_client: LiteLLMClient = Depends(get_litellm_client),
 ):
     """Handle SSO callback"""
 

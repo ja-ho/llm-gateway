@@ -5,8 +5,9 @@ from fastapi import APIRouter, Request, HTTPException, Depends, Form, status, Qu
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from auth_service.models import UserSession
-from auth_service.services import LiteLLMClient, SessionService
-from auth_service.dependencies import get_litellm_client, get_current_user, get_session_service, get_session_cookie
+from auth_service.services import SessionService
+from auth_service.services.database_client import DatabaseClient
+from auth_service.dependencies import get_database_client, get_current_user, get_session_service, get_session_cookie
 from auth_service.jwt_generator import get_jwt_generator
 from database import db_manager
 
@@ -19,11 +20,11 @@ router = APIRouter(prefix="/keys", tags=["keys"])
 async def keys_page(
     request: Request,
     user: UserSession = Depends(get_current_user),
-    litellm_client: LiteLLMClient = Depends(get_litellm_client),
+    db_client: DatabaseClient = Depends(get_database_client),
 ):
     """API keys management page"""
     try:
-        keys = await litellm_client.list_keys(user.user_id)
+        keys = await db_client.list_keys(user.user_id)
     except Exception:
         keys = []
 
@@ -73,11 +74,11 @@ async def create_key(
     request: Request,
     alias: str = Form(...),
     user: UserSession = Depends(get_current_user),
-    litellm_client: LiteLLMClient = Depends(get_litellm_client),
+    db_client: DatabaseClient = Depends(get_database_client),
 ):
     """Create a new API key"""
     try:
-        result = await litellm_client.generate_key(user.user_id, alias)
+        result = await db_client.generate_key(user.user_id, alias)
         key = result.get("key", "")
 
         return HTMLResponse(f"""

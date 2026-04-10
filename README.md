@@ -164,9 +164,25 @@ llm-gateway/
 ├── docker-compose.yml                 # 📦 전체 프로덕션 구성
 ├── docker-compose.test.yml            # 🧪 최소 단위 테스트용
 │
-├── config.yaml                        # LiteLLM 설정
+├── config.yaml                        # LiteLLM 설정 (자동 생성됨 - 편집 금지!)
 ├── init_db.sql                        # 데이터베이스 스키마
 ├── requirements.txt                   # Python 의존성
+│
+├── config/                            # 🔧 모듈식 프로바이더 설정 시스템 ⭐
+│   ├── providers/                     # 프로바이더별 모델 정의 (8개)
+│   │   ├── anthropic.yaml             # Claude models (5 models)
+│   │   ├── openai.yaml                # GPT models (7 models)
+│   │   ├── deepseek.yaml              # DeepSeek models (2 models)
+│   │   ├── zhipu.yaml                 # GLM models (5 models)
+│   │   ├── google.yaml                # Gemini models (4 models)
+│   │   ├── alibaba.yaml               # Qwen models (5 models)
+│   │   ├── baidu.yaml                 # ERNIE models (4 models)
+│   │   └── moonshot.yaml              # Kimi models (3 models)
+│   ├── enabled.yaml                   # 활성화할 프로바이더 목록
+│   ├── litellm_settings.yaml          # LiteLLM 공통 설정
+│   ├── build_config.py                # config.yaml 생성 스크립트
+│   ├── README.md                      # 설정 가이드
+│   └── MIGRATION_PLAN.md              # DB 마이그레이션 계획
 │
 ├── auth_service/                      # 🔐 모듈식 FastAPI 인증 서비스
 │   ├── config.py                      # Pydantic 설정
@@ -459,8 +475,10 @@ llm-gateway/
 ### 빠른 링크
 
 - **[문서 인덱스](docs/DOCS.md)** - 전체 문서 가이드
+- **[프로바이더 설정 가이드](config/README.md)** - LLM 프로바이더 관리 ⭐ 신규
 - **[Redis Cluster 가이드](docs/redis-cluster.md)** - 10K+ 사용자 확장 가이드 ⭐ 신규
 - **[Kafka Workers 가이드](workers/README.md)** - 비동기 데이터 처리 ⭐ 신규
+- **[인증 아키텍처](docs/AUTHENTICATION_ARCHITECTURE.md)** - Custom Callback & JWT 인증 설계 ⭐ 신규
 - **[SSO 서비스 가이드](docs/SSO_SERVICE.md)** - SSO 통합 및 JWT 아키텍처
 - **[팀 관리](docs/TEAM_MANAGEMENT.md)** - 팀 기반 정책 및 권한
 - **[다음 단계](docs/NEXT_STEPS.md)** - 배포 체크리스트 및 프로덕션 설정
@@ -631,17 +649,162 @@ JWT_JWKS_URL=http://auth-service:8000/.well-known/jwks.json
 
 자세한 SSO 통합 가이드는 [docs/SSO_SERVICE.md](docs/SSO_SERVICE.md) 참조
 
-### 모델 설정
+### LLM 프로바이더 및 모델 설정
 
-`config.yaml`을 편집하여 모델 추가/제거:
+**중요**: `config.yaml`은 자동 생성됩니다. 직접 편집하지 마세요!
 
-```yaml
-model_list:
-  - model_name: claude-3-5-sonnet-20241022
-    litellm_params:
-      model: anthropic/claude-3-5-sonnet-20241022
-      api_key: os.environ/ANTHROPIC_API_KEY
+프로젝트는 **모듈식 프로바이더 설정 시스템**을 사용합니다:
+
 ```
+config/
+├── providers/              # 프로바이더별 모델 정의
+│   ├── anthropic.yaml      # Claude models (5 models)
+│   ├── openai.yaml         # GPT models (7 models)
+│   ├── deepseek.yaml       # DeepSeek models (2 models)
+│   ├── zhipu.yaml          # GLM models (5 models)
+│   ├── google.yaml         # Gemini models (4 models)
+│   ├── alibaba.yaml        # Qwen models (5 models)
+│   ├── baidu.yaml          # ERNIE models (4 models)
+│   └── moonshot.yaml       # Kimi models (3 models)
+├── enabled.yaml            # 활성화할 프로바이더 목록
+├── litellm_settings.yaml   # LiteLLM 공통 설정
+└── build_config.py         # config.yaml 생성 스크립트
+```
+
+#### 빠른 시작
+
+**1. 프로바이더 활성화**
+
+`config/enabled.yaml` 편집:
+```yaml
+providers:
+  anthropic:
+    enabled: true     # Claude models 활성화
+
+  openai:
+    enabled: true     # GPT models 활성화
+
+  zhipu:
+    enabled: false    # GLM models 비활성화
+```
+
+**2. API 키 설정**
+
+`.env` 또는 `.env.dev`에 API 키 추가:
+```bash
+# Western Providers
+ANTHROPIC_API_KEY=sk-ant-...
+OPENAI_API_KEY=sk-proj-...
+DEEPSEEK_API_KEY=sk-...
+GOOGLE_API_KEY=...
+
+# Chinese Providers
+ZHIPUAI_API_KEY=...
+DASHSCOPE_API_KEY=...
+BAIDU_API_KEY=...
+BAIDU_SECRET_KEY=...
+MOONSHOT_API_KEY=...
+```
+
+**API 키가 없으면 해당 프로바이더는 자동으로 스킵됩니다.**
+
+**3. 프로바이더 상태 확인 (선택사항)**
+
+```bash
+python config/build_config.py --status
+```
+
+출력 예시:
+```
+Provider Status
+======================================================================
+
+ACTIVE (2 providers, 12 models):
+  OK anthropic            [ 5 models]  API: OK
+  OK openai               [ 7 models]  API: OK
+
+INACTIVE (6 providers):
+  -- zhipu                [ 5 models]  Reason: Disabled in enabled.yaml
+  -- google               [ 4 models]  Reason: API key not set
+  ...
+```
+
+**4. Config 생성**
+
+```bash
+python config/build_config.py
+```
+
+출력 예시:
+```
+LiteLLM Config Builder
+==================================================
+Building config from 2 enabled providers:
+[OK] Loaded anthropic: 5 models
+[OK] Loaded openai: 7 models
+
+[SUCCESS] Config generated: config.yaml
+          Total models: 12
+[INFO] Updated status comments in config/enabled.yaml
+```
+
+`config/enabled.yaml`에 각 프로바이더 상태가 자동으로 주석으로 추가됩니다:
+```yaml
+providers:
+  anthropic:
+    enabled: true     # OK ACTIVE (5 models loaded)
+  openai:
+    enabled: true   # !! Skipped (API key not set)
+  zhipu:
+    enabled: false  # -- Available (5 models)
+```
+
+**5. 서비스 재시작**
+
+```bash
+# Docker Compose 사용 시
+docker-compose restart litellm
+
+# 또는 전체 재시작
+docker-compose down && docker-compose up -d
+```
+
+#### 일반 작업
+
+**새 프로바이더 추가하기:**
+1. `config/providers/newprovider.yaml` 생성
+2. `config/enabled.yaml`에 추가
+3. `.env`에 API 키 추가
+4. `python config/build_config.py` 실행
+5. 서비스 재시작
+
+**모델 추가/제거:**
+1. `config/providers/<provider>.yaml` 편집
+2. `python config/build_config.py` 실행
+3. 서비스 재시작
+
+**프로바이더 임시 비활성화:**
+1. `config/enabled.yaml`에서 `enabled: false` 설정
+2. `python config/build_config.py` 실행
+3. 서비스 재시작
+
+#### 지원 프로바이더
+
+**Western Providers:**
+- Anthropic (Claude 3.5 Sonnet, Haiku, Opus) - 5 models
+- OpenAI (GPT-4o, o1-preview, o1-mini) - 7 models
+- DeepSeek (Chat, Coder) - 2 models
+- Google (Gemini 1.5 Pro, Flash) - 4 models
+
+**Chinese Providers (中国大模型):**
+- Zhipu AI (GLM-4, GLM-4-Air, GLM-4V) - 5 models
+- Alibaba (Qwen-Max, Qwen-Plus, Qwen-Turbo) - 5 models
+- Baidu (ERNIE-Bot-4, ERNIE-Speed) - 4 models
+- Moonshot (Kimi 8K/32K/128K) - 3 models
+
+**총 35+ 모델 지원**
+
+자세한 가이드는 **[config/README.md](config/README.md)** 참조
 
 ## 🧪 테스트
 

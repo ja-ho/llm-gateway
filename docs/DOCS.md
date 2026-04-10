@@ -46,28 +46,35 @@
 
 ## 🏗️ 아키텍처 및 성능
 
-7. **[ENTERPRISE_ARCHITECTURE.md](ENTERPRISE_ARCHITECTURE.md)** - 상세 아키텍처
+7. **[AUTHENTICATION_ARCHITECTURE.md](AUTHENTICATION_ARCHITECTURE.md)** - 인증 아키텍처 설계 ⭐ 신규
+   - Custom Callback vs LiteLLM 기본 인증
+   - DB 접근 최소화 전략 (Redis 캐싱)
+   - JWT Stateless 인증 구현
+   - 성능 비교 (50ms → 2ms, 25배 향상)
+   - LiteLLM DB 사용 전략
+
+8. **[ENTERPRISE_ARCHITECTURE.md](ENTERPRISE_ARCHITECTURE.md)** - 상세 아키텍처
    - 시스템 설계 원칙
    - 컴포넌트 상호작용
    - 데이터 흐름도
    - 설계 결정사항
 
-8. **[PERFORMANCE.md](PERFORMANCE.md)** - 성능 최적화
+9. **[PERFORMANCE.md](PERFORMANCE.md)** - 성능 최적화
    - 연결 풀링 전략
    - Redis 최적화
    - 데이터베이스 튜닝
    - 스트리밍 효율성
    - 벤치마킹 결과
 
-9. **[SCALING.md](SCALING.md)** - 확장 가이드
-   - 수평 확장 전략
-   - 로드 밸런싱 구성
-   - 고가용성 설정
-   - 6000-8000명 동시 사용자를 위한 용량 계획
+10. **[SCALING.md](SCALING.md)** - 확장 가이드
+    - 수평 확장 전략
+    - 로드 밸런싱 구성
+    - 고가용성 설정
+    - 6000-8000명 동시 사용자를 위한 용량 계획
 
 ## 📋 배포 및 운영
 
-10. **[NEXT_STEPS.md](NEXT_STEPS.md)** - 프로덕션 배포 체크리스트
+11. **[NEXT_STEPS.md](NEXT_STEPS.md)** - 프로덕션 배포 체크리스트
     - P0: 중요한 배포 작업
     - P1: 중요한 개선사항
     - P2: 선택적 기능
@@ -76,7 +83,7 @@
 
 ## 💻 인프라 및 배포
 
-11. **[RESOURCE_REQUIREMENTS.md](RESOURCE_REQUIREMENTS.md)** - 자원 요구사항 산출 ⭐
+12. **[RESOURCE_REQUIREMENTS.md](RESOURCE_REQUIREMENTS.md)** - 자원 요구사항 산출 ⭐
     - 코딩 에이전트 워크로드 분석
     - Gemini 방법론 검증 (95-100 cores, 170GB RAM)
     - AWS 비용 산출 ($3,990/월, Gemini 최적화 적용)
@@ -85,7 +92,7 @@
 
 ## 🧪 테스트 및 품질 보증
 
-12. **[tests/README.md](../tests/README.md)** - 포괄적인 테스트 스위트 ⭐
+13. **[tests/README.md](../tests/README.md)** - 포괄적인 테스트 스위트 ⭐
     - Unit tests: JWT, SSO, rate limiting, policies
     - Integration tests: Fallback monitoring, cost reports, schedule API
     - E2E tests: Complete user flows
@@ -94,7 +101,7 @@
 
 ## 💡 미래 개선 사항
 
-13. **[LOG_STORAGE_COMPARISON.md](LOG_STORAGE_COMPARISON.md)** - 로그 저장소 비교
+14. **[LOG_STORAGE_COMPARISON.md](LOG_STORAGE_COMPARISON.md)** - 로그 저장소 비교
     - Elasticsearch vs ClickHouse 상세 비교
     - 비용 분석 (83% 절감 가능)
     - 성능 벤치마크
@@ -127,6 +134,7 @@ llm-gateway/
 │
 ├── docs/                              # 📚 문서
 │   ├── DOCS.md                        # 이 파일
+│   ├── AUTHENTICATION_ARCHITECTURE.md # 인증 아키텍처 ⭐ 신규
 │   ├── SSO_SERVICE.md                 # SSO 통합 가이드 ⭐
 │   ├── TEAM_MANAGEMENT.md             # 팀 정책 ⭐
 │   ├── USE_CASE_VALIDATION.md         # 사용 사례 검증
@@ -244,12 +252,13 @@ python tools/warmup_cron.py
 
 ### 개발자
 
-1. SSO 아키텍처를 위해 [SSO_SERVICE.md](SSO_SERVICE.md) 읽기
-2. 팀 정책을 위해 [TEAM_MANAGEMENT.md](TEAM_MANAGEMENT.md) 검토
-3. [ENTERPRISE_ARCHITECTURE.md](ENTERPRISE_ARCHITECTURE.md) 이해
-4. `auth_service/` 모듈 구조 검토
-5. 속도 제한 로직을 위해 `custom_callback.py` 학습
-6. 최적화 팁을 위해 [PERFORMANCE.md](PERFORMANCE.md) 확인
+1. 인증 설계를 위해 [AUTHENTICATION_ARCHITECTURE.md](AUTHENTICATION_ARCHITECTURE.md) 읽기 ⭐
+2. SSO 아키텍처를 위해 [SSO_SERVICE.md](SSO_SERVICE.md) 읽기
+3. 팀 정책을 위해 [TEAM_MANAGEMENT.md](TEAM_MANAGEMENT.md) 검토
+4. [ENTERPRISE_ARCHITECTURE.md](ENTERPRISE_ARCHITECTURE.md) 이해
+5. `auth_service/` 모듈 구조 검토
+6. 속도 제한 로직을 위해 `custom_callback.py` 학습
+7. 최적화 팁을 위해 [PERFORMANCE.md](PERFORMANCE.md) 확인
 
 ### DevOps/SRE
 

@@ -1,0 +1,101 @@
+# OpenAI Models
+# Documentation: https://platform.openai.com/docs/models
+# API Key: OPENAI_API_KEY
+
+provider:
+  name: openai
+  display_name: "OpenAI"
+  api_key_env: OPENAI_API_KEY
+  description: "GPT models by OpenAI - Industry-leading language models"
+
+models:
+  # GPT-4o (Optimized, Multimodal)
+  - model_name: gpt-4o
+    litellm_params:
+      model: openai/gpt-4o
+      api_key: os.environ/OPENAI_API_KEY
+    model_info:
+      max_tokens: 128000
+      max_output_tokens: 16384
+      input_cost_per_token: 0.0000025  # $2.50 per 1M tokens
+      output_cost_per_token: 0.00001   # $10 per 1M tokens
+      supports_function_calling: true
+      supports_vision: true
+
+  # GPT-4o Mini (Fast, Cost-Effective)
+  - model_name: gpt-4o-mini
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_key: os.environ/OPENAI_API_KEY
+    model_info:
+      max_tokens: 128000
+      max_output_tokens: 16384
+      input_cost_per_token: 0.00000015 # $0.15 per 1M tokens
+      output_cost_per_token: 0.0000006 # $0.60 per 1M tokens
+      supports_function_calling: true
+      supports_vision: true
+
+  # GPT-4 Turbo
+  - model_name: gpt-4-turbo
+    litellm_params:
+      model: openai/gpt-4-turbo
+      api_key: os.environ/OPENAI_API_KEY
+    model_info:
+      max_tokens: 128000
+      max_output_tokens: 4096
+      input_cost_per_token: 0.00001    # $10 per 1M tokens
+      output_cost_per_token: 0.00003   # $30 per 1M tokens
+      supports_function_calling: true
+      supports_vision: true
+
+  # GPT-4 (Standard)
+  - model_name: gpt-4
+    litellm_params:
+      model: openai/gpt-4
+      api_key: os.environ/OPENAI_API_KEY
+    model_info:
+      max_tokens: 8192
+      max_output_tokens: 4096
+      input_cost_per_token: 0.00003    # $30 per 1M tokens
+      output_cost_per_token: 0.00006   # $60 per 1M tokens
+      supports_function_calling: true
+      supports_vision: false
+
+  # GPT-3.5 Turbo
+  - model_name: gpt-3.5-turbo
+    litellm_params:
+      model: openai/gpt-3.5-turbo
+      api_key: os.environ/OPENAI_API_KEY
+    model_info:
+      max_tokens: 16385
+      max_output_tokens: 4096
+      input_cost_per_token: 0.0000005  # $0.50 per 1M tokens
+      output_cost_per_token: 0.0000015 # $1.50 per 1M tokens
+      supports_function_calling: true
+      supports_vision: false
+
+  # o1-preview (Reasoning Model)
+  - model_name: o1-preview
+    litellm_params:
+      model: openai/o1-preview
+      api_key: os.environ/OPENAI_API_KEY
+    model_info:
+      max_tokens: 128000
+      max_output_tokens: 32768
+      input_cost_per_token: 0.000015   # $15 per 1M tokens
+      output_cost_per_token: 0.00006   # $60 per 1M tokens
+      supports_function_calling: false
+      supports_vision: false
+
+  # o1-mini (Fast Reasoning)
+  - model_name: o1-mini
+    litellm_params:
+      model: openai/o1-mini
+      api_key: os.environ/OPENAI_API_KEY
+    model_info:
+      max_tokens: 128000
+      max_output_tokens: 65536
+      input_cost_per_token: 0.000003   # $3 per 1M tokens
+      output_cost_per_token: 0.000012  # $12 per 1M tokens
+      supports_function_calling: false
+      supports_vision: false

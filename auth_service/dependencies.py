@@ -7,6 +7,7 @@ import redis.asyncio as aioredis
 
 from auth_service.models import UserSession
 from auth_service.services import SessionService, LiteLLMClient
+from auth_service.services.database_client import db_client, DatabaseClient
 from auth_service.utils import get_redis
 
 logger = logging.getLogger(__name__)
@@ -23,8 +24,13 @@ async def get_session_service(redis: aioredis.Redis = Depends(get_redis)) -> Ses
 
 
 async def get_litellm_client() -> LiteLLMClient:
-    """Get LiteLLMClient instance"""
+    """Get LiteLLMClient instance (DEPRECATED - use get_database_client)"""
     return LiteLLMClient()
+
+
+async def get_database_client() -> DatabaseClient:
+    """Get DatabaseClient instance for direct PostgreSQL access"""
+    return db_client
 
 
 async def get_current_user(

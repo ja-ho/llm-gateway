@@ -1,0 +1,69 @@
+# Together AI - OpenAI Compatible API
+# https://api.together.xyz/
+
+provider:
+  name: together
+  display_name: "Together AI"
+  api_key_env: TOGETHER_API_KEY
+  description: "Fast inference for open-source models via OpenAI-compatible API"
+
+models:
+  # Llama 3.1 405B
+  - model_name: together-llama-3.1-405b
+    litellm_params:
+      model: openai/meta-llama/Meta-Llama-3.1-405B-Instruct-Turbo
+      api_base: https://api.together.xyz/v1
+      api_key: os.environ/TOGETHER_API_KEY
+
+    model_info:
+      max_tokens: 130000
+      max_output_tokens: 4096
+      input_cost_per_token: 0.000005
+      output_cost_per_token: 0.000016
+      supports_function_calling: true
+      supports_vision: false
+
+  # Llama 3.1 70B
+  - model_name: together-llama-3.1-70b
+    litellm_params:
+      model: openai/meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo
+      api_base: https://api.together.xyz/v1
+      api_key: os.environ/TOGETHER_API_KEY
+
+    model_info:
+      max_tokens: 130000
+      max_output_tokens: 4096
+      input_cost_per_token: 0.00000088
+      output_cost_per_token: 0.00000088
+      supports_function_calling: true
+      supports_vision: false
+
+  # Mixtral 8x22B
+  - model_name: together-mixtral-8x22b
+    litellm_params:
+      model: openai/mistralai/Mixtral-8x22B-Instruct-v0.1
+      api_base: https://api.together.xyz/v1
+      api_key: os.environ/TOGETHER_API_KEY
+
+    model_info:
+      max_tokens: 65536
+      max_output_tokens: 4096
+      input_cost_per_token: 0.0000012
+      output_cost_per_token: 0.0000012
+      supports_function_calling: false
+      supports_vision: false
+
+  # Qwen 2.5 72B
+  - model_name: together-qwen-2.5-72b
+    litellm_params:
+      model: openai/Qwen/Qwen2.5-72B-Instruct-Turbo
+      api_base: https://api.together.xyz/v1
+      api_key: os.environ/TOGETHER_API_KEY
+
+    model_info:
+      max_tokens: 32768
+      max_output_tokens: 4096
+      input_cost_per_token: 0.00000088
+      output_cost_per_token: 0.00000088
+      supports_function_calling: true
+      supports_vision: false

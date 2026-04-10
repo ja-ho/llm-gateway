@@ -68,14 +68,25 @@ async def startup_event():
     logger.info(f"Environment: {settings.environment}")
     logger.info(f"SSO Mock Mode: {settings.sso_mock}")
     logger.info(f"Redis URL: {settings.redis_url}")
-    logger.info(f"LiteLLM Proxy URL: {settings.litellm_proxy_url}")
+    logger.info(f"PostgreSQL: {settings.postgres_host}:{settings.postgres_port}/{settings.postgres_db}")
     logger.info(f"Auth Service URL: {settings.auth_service_url}")
     logger.info("=" * 60)
+
+    # Initialize PostgreSQL connection
+    from auth_service.services.database_client import db_client
+    await db_client.initialize()
+    logger.info("PostgreSQL connection pool initialized")
 
 # Shutdown event
 @app.on_event("shutdown")
 async def shutdown_event():
     logger.info("Auth Service shutting down")
+
+    # Close PostgreSQL connection
+    from auth_service.services.database_client import db_client
+    await db_client.close()
+    logger.info("PostgreSQL connection closed")
+
     # Close Redis connection if needed
     from auth_service.utils import RedisClient
     if RedisClient._instance:
