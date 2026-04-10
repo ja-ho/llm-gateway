@@ -27,8 +27,7 @@ sources:
     type: docker_logs
     include_containers:
       - llm-gateway-litellm
-    # Only process JSON logs
-    exclude_messages: "^(?!\\{)"  # Filter non-JSON lines
+    # Non-JSON lines are filtered by parse_json transform (parse_json! aborts on non-JSON)
 
 # ============================================================================
 # Transforms: Parse and Enrich
@@ -156,8 +155,10 @@ sinks:
     # Kubernetes service name for Elasticsearch
     endpoints:
       - "${ELASTICSEARCH_ENDPOINT:-http://elasticsearch:9200}"
+    api_version: v8
     mode: bulk
-    index: litellm-logs
+    bulk:
+      index: litellm-logs
     batch:
       max_events: 1000    # Batch 1k events
       timeout_secs: 5     # Or every 5 seconds
@@ -273,6 +274,8 @@ sinks:
   # Optional: Prometheus metrics exporter
   prometheus_metrics:
     type: prometheus_exporter
+    inputs:
+      - filter
     address: 0.0.0.0:9598
     # Exposes:
     # - vector_events_processed_total
@@ -287,13 +290,7 @@ api:
   address: 0.0.0.0:8686
   # Access at http://localhost:8686/graphql
 
-# Logging
-log_schema:
-  host_key: hostname
-  message_key: message
-  timestamp_key: timestamp
-
-# Health check
-healthcheck:
+# Health checks
+healthchecks:
   enabled: true
   require_healthy: true
