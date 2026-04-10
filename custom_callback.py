@@ -298,6 +298,15 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             logger.warning("Failing open due to unexpected error")
             return data
 
+    async def async_post_call_success_hook(
+        self,
+        data: Dict[str, Any],
+        user_api_key_dict: Dict[str, Any],
+        response: Any,
+    ):
+        """No-op: required by newer LiteLLM CustomLogger interface."""
+        pass
+
     # ========================================================================
     # ASYNC PATH: Token Deduction + Stdout Logging (< 1ms target)
     # ========================================================================
