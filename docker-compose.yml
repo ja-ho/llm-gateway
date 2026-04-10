@@ -43,13 +43,14 @@ services:
 
   # LiteLLM Proxy
   litellm:
-    image: ghcr.io/berriai/litellm:main-latest
+    build: ./litellm
+    image: llm-gateway-litellm:latest
     container_name: llm-gateway-litellm
-    entrypoint: ["/bin/sh", "-c"]
     command:
-      - |
-        pip install asyncpg redis[hiredis] PyJWT[crypto] cryptography &&
-        exec litellm --config /app/config.yaml --port 4000
+      - --config
+      - /app/config.yaml
+      - --port
+      - "4000"
     ports:
       - "4000:4000"
     environment:
