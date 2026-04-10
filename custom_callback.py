@@ -102,6 +102,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             # Extract Virtual API Key from request
             api_key = getattr(user_api_key_dict, "api_key", "") or ""
             logger.info(f"[DEBUG] api_key type={type(api_key).__name__}, value={api_key[:20]}..., starts_with_sk={api_key.startswith('sk-')}")
+            logger.info(f"[DEBUG] user_api_key_dict attrs={[a for a in dir(user_api_key_dict) if not a.startswith('_')]}")
             if not api_key:
                 logger.warning("Missing API key in request")
                 raise HTTPException(status_code=401, detail="Missing API key")
