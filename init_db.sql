@@ -2,6 +2,10 @@
 -- PostgreSQL 12+
 -- Includes team management, role-based access control, and API permissions
 
+-- Create separate database for LiteLLM Prisma
+SELECT 'CREATE DATABASE litellm_db'
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'litellm_db')\gexec
+
 -- Enable UUID extension
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
