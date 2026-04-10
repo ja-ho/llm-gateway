@@ -157,8 +157,7 @@ sinks:
     endpoints:
       - "${ELASTICSEARCH_ENDPOINT:-http://elasticsearch:9200}"
     mode: bulk
-    bulk:
-      index: litellm-logs
+    index: litellm-logs
     batch:
       max_events: 1000    # Batch 1k events
       timeout_secs: 5     # Or every 5 seconds
@@ -169,16 +168,17 @@ sinks:
       max_size: 5368709120  # 5GB disk buffer
       when_full: block
 
-  # ClickHouse Sinks (by event type)
+  # ClickHouse Sinks (via HTTP interface — Vector 0.34.0 has no native clickhouse sink)
 
   # LLM Usage Logs
   clickhouse_llm_usage:
-    type: clickhouse
+    type: http
     inputs:
       - route_by_event_type.llm_usage
-    endpoint: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}"
-    database: llm_gateway
-    table: llm_usage_logs
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=llm_gateway&query=INSERT+INTO+llm_usage_logs+FORMAT+JSONEachRow"
+    method: post
+    encoding:
+      codec: json
     batch:
       max_events: 10000
       timeout_secs: 10
@@ -189,12 +189,13 @@ sinks:
 
   # Session Events
   clickhouse_session_events:
-    type: clickhouse
+    type: http
     inputs:
       - route_by_event_type.session_event
-    endpoint: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}"
-    database: llm_gateway
-    table: session_events
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=llm_gateway&query=INSERT+INTO+session_events+FORMAT+JSONEachRow"
+    method: post
+    encoding:
+      codec: json
     batch:
       max_events: 5000
       timeout_secs: 10
@@ -205,12 +206,13 @@ sinks:
 
   # Audit Events (combined: tool_permission, tool_execution, api_request)
   clickhouse_audit_events:
-    type: clickhouse
+    type: http
     inputs:
       - route_by_event_type.audit_events
-    endpoint: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}"
-    database: llm_gateway
-    table: audit_events
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=llm_gateway&query=INSERT+INTO+audit_events+FORMAT+JSONEachRow"
+    method: post
+    encoding:
+      codec: json
     batch:
       max_events: 10000
       timeout_secs: 10
@@ -221,12 +223,13 @@ sinks:
 
   # Code Activity (combined: code_modification, git_activity)
   clickhouse_code_activity:
-    type: clickhouse
+    type: http
     inputs:
       - route_by_event_type.code_activity
-    endpoint: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}"
-    database: llm_gateway
-    table: code_activity
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=llm_gateway&query=INSERT+INTO+code_activity+FORMAT+JSONEachRow"
+    method: post
+    encoding:
+      codec: json
     batch:
       max_events: 5000
       timeout_secs: 15
@@ -246,11 +249,6 @@ sinks:
 
     # Compression for long-term storage
     compression: gzip
-
-    # Rotation
-    rotation:
-      max_bytes: 1073741824  # 1GB per file
-      max_files: 30          # Keep 30 days
 
   # Optional: S3 for long-term archival
   s3_archive:
