@@ -154,9 +154,11 @@ sinks:
     inputs:
       - filter
     # Kubernetes service name for Elasticsearch
-    endpoint: "${ELASTICSEARCH_ENDPOINT:-http://elasticsearch:9200}"
-    index: litellm-logs  # Match index in k8s/elasticsearch.yaml
+    endpoints:
+      - "${ELASTICSEARCH_ENDPOINT:-http://elasticsearch:9200}"
     mode: bulk
+    bulk:
+      index: litellm-logs
     batch:
       max_events: 1000    # Batch 1k events
       timeout_secs: 5     # Or every 5 seconds
