@@ -107,8 +107,10 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 raise HTTPException(status_code=401, detail="Missing API key")
 
             # Skip custom auth for LiteLLM master key (already verified by LiteLLM)
+            # api_key may be raw or pre-hashed by LiteLLM
             master_key = os.getenv("LITELLM_MASTER_KEY", "")
-            if master_key and api_key == master_key:
+            master_key_hash = self._hash_key(master_key) if master_key else ""
+            if master_key and api_key in (master_key, master_key_hash):
                 logger.info("Master key detected, skipping custom auth")
                 if "metadata" not in data:
                     data["metadata"] = {}
@@ -435,18 +437,23 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             - API Key: dict with only user_id (for backward compatibility)
         """
         # Detect authentication method
+        # LiteLLM may pass the original key ("sk-...") or a pre-hashed value
         if token.startswith("sk-"):
-            # API Key authentication (existing flow)
-            user_id = await self._authenticate_api_key(token)
+            # Raw API Key - needs hashing
+            user_id = await self._authenticate_api_key(token, pre_hashed=False)
             return {"user_id": user_id, "auth_method": "api_key"} if user_id else None
-        else:
-            # JWT authentication (returns full payload)
+        elif token.startswith("eyJ"):
+            # JWT token (base64-encoded JSON starts with "eyJ")
             jwt_payload = await self._authenticate_jwt(token)
             if jwt_payload:
                 jwt_payload["auth_method"] = "jwt"
             return jwt_payload
+        else:
+            # Pre-hashed API key from LiteLLM
+            user_id = await self._authenticate_api_key(token, pre_hashed=True)
+            return {"user_id": user_id, "auth_method": "api_key"} if user_id else None
 
-    async def _authenticate_api_key(self, api_key: str) -> Optional[str]:
+    async def _authenticate_api_key(self, api_key: str, pre_hashed: bool = False) -> Optional[str]:
         """
         Authenticate user via API Key (stateful).
 
@@ -457,7 +464,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
 
         Returns: user_id or None
         """
-        api_key_hash = self._hash_key(api_key)
+        api_key_hash = api_key if pre_hashed else self._hash_key(api_key)
         cache_key = f"auth:api_key:{api_key_hash}"
 
         # Try Redis cache first
