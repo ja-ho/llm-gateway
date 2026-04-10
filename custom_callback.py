@@ -101,9 +101,25 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
 
             # Extract Virtual API Key from request
             api_key = getattr(user_api_key_dict, "api_key", "") or ""
+            logger.info(f"[DEBUG] api_key type={type(api_key).__name__}, value={api_key[:20]}..., starts_with_sk={api_key.startswith('sk-')}")
             if not api_key:
                 logger.warning("Missing API key in request")
                 raise HTTPException(status_code=401, detail="Missing API key")
+
+            # Skip custom auth for LiteLLM master key (already verified by LiteLLM)
+            master_key = os.getenv("LITELLM_MASTER_KEY", "")
+            if master_key and api_key == master_key:
+                logger.info("Master key detected, skipping custom auth")
+                if "metadata" not in data:
+                    data["metadata"] = {}
+                data["metadata"]["_user_id"] = "master"
+                data["metadata"]["_auth_method"] = "master_key"
+                data["metadata"]["_api_key_hash"] = self._hash_key(api_key)
+                data["metadata"]["_request_timestamp"] = datetime.now(timezone.utc).isoformat()
+                data["metadata"]["_user_agent"] = "unknown"
+                data["metadata"]["_ip_address"] = "unknown"
+                data["metadata"]["_session_id"] = "master"
+                return data
 
             # Step 1: Authenticate - Get user info (JWT or API Key)
             auth_result = await self._authenticate_user(api_key)
