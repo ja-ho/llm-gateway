@@ -10,19 +10,19 @@
 # Data Source: LiteLLM Stdout
 # ============================================================================
 sources:
-  litellm_stdout:
-    type: exec
-    mode: streaming
-    command:
-      - tail
-      - -f
-      - /var/log/litellm/stdout.log  # LiteLLM stdout redirected to file
-    # Alternative for Kubernetes sidecar:
-    # type: kubernetes_logs
-    # pod_annotation_fields:
-    #   container_name: "litellm"
+  # K8s sidecar source (uncomment for Kubernetes deployment)
+  # litellm_stdout:
+  #   type: exec
+  #   mode: streaming
+  #   command:
+  #     - tail
+  #     - -f
+  #     - /var/log/litellm/stdout.log
+  #   # type: kubernetes_logs
+  #   # pod_annotation_fields:
+  #   #   container_name: "litellm"
 
-  # Alternative: Read from Docker stdout
+  # Docker Compose source
   litellm_docker:
     type: docker_logs
     include_containers:
@@ -38,7 +38,6 @@ transforms:
   parse_json:
     type: remap
     inputs:
-      - litellm_stdout
       - litellm_docker
     source: |
       # Parse JSON
@@ -155,7 +154,7 @@ sinks:
     inputs:
       - filter
     # Kubernetes service name for Elasticsearch
-    endpoint: "${ELASTICSEARCH_ENDPOINT:-http://elasticsearch-http.llm-gateway.svc.cluster.local:9200}"
+    endpoint: "${ELASTICSEARCH_ENDPOINT:-http://elasticsearch:9200}"
     index: litellm-logs  # Match index in k8s/elasticsearch.yaml
 
     # High-performance bulk insert
