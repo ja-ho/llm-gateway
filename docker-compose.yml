@@ -430,6 +430,7 @@ services:
     environment:
       - VECTOR_LOG=info
       - KAFKA_BROKERS=kafka:9092
+      - ELASTICSEARCH_ENDPOINT=http://elasticsearch:9200
       - CLICKHOUSE_URL=http://clickhouse:8123
       - CLICKHOUSE_DB=llm_gateway
     depends_on:
