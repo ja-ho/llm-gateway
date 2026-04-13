@@ -218,7 +218,8 @@ class TestRedisManagerMethods:
 
         self.manager.redis.set = AsyncMock(side_effect=mock_set)
 
-        result = await self.manager.acquire_lock("lock:resource1", ttl_seconds=5)
+        # Phase 2 fix: acquire_lock now requires lock_value (UUID) parameter
+        result = await self.manager.acquire_lock("lock:resource1", "uuid-123", ttl_seconds=5)
 
         assert result is True
 
@@ -233,18 +234,27 @@ class TestRedisManagerMethods:
 
         self.manager.redis.set = AsyncMock(side_effect=mock_set)
 
-        result = await self.manager.acquire_lock("lock:resource1", ttl_seconds=5)
+        # Phase 2 fix: acquire_lock now requires lock_value (UUID) parameter
+        result = await self.manager.acquire_lock("lock:resource1", "uuid-123", ttl_seconds=5)
 
         assert result is False
 
     @pytest.mark.asyncio
     async def test_release_lock(self):
-        """Test releasing distributed lock."""
-        self.manager.redis.delete = AsyncMock(return_value=1)
+        """Test releasing distributed lock with UUID ownership validation."""
+        # Phase 2 fix: release_lock now uses Lua script to validate ownership
+        self.manager.redis.eval = AsyncMock(return_value=1)
 
-        await self.manager.release_lock("lock:resource1")
+        # Phase 2 fix: release_lock now requires lock_value (UUID) parameter
+        await self.manager.release_lock("lock:resource1", "uuid-123")
 
-        self.manager.redis.delete.assert_called_once_with("lock:resource1")
+        # Verify Lua script was called (ownership validation)
+        self.manager.redis.eval.assert_called_once()
+        call_args = self.manager.redis.eval.call_args
+        # Check that the Lua script contains ownership check
+        assert "redis.call" in call_args[0][0]
+        assert "lock:resource1" in call_args[0]
+        assert "uuid-123" in call_args[0]
 
 
 class TestClusterModeSwitch:
