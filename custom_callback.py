@@ -853,10 +853,8 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             allowed_routes = team_policy.get("allowed_routes", [])
 
             if isinstance(allowed_models, str):
-                import json
                 allowed_models = json.loads(allowed_models)
             if isinstance(allowed_routes, str):
-                import json
                 allowed_routes = json.loads(allowed_routes)
 
             # Build policy dict
