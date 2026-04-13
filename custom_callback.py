@@ -35,6 +35,14 @@ from litellm_jwt_auth import get_jwt_authenticator
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
+
+def _json_default(obj):
+    """Handle UUID and other non-serializable types for json.dumps."""
+    if isinstance(obj, uuid.UUID):
+        return str(obj)
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
 # Environment variables for RPM feature
 ENABLE_RPM_THROTTLING = os.getenv("ENABLE_RPM_THROTTLING", "true").lower() == "true"
 DEFAULT_RPM_LIMIT = int(os.getenv("DEFAULT_RPM_LIMIT", "12"))
@@ -376,7 +384,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
 
             # Step 1: Deduct tokens from Redis daily counter
             today = datetime.now(timezone.utc).strftime("%Y%m%d")
-            await redis_manager.increment_usage("daily", user_id, total_tokens, today)
+            await redis_manager.increment_usage("daily", user_id, total_tokens)
 
             # Step 2: Emit JSON log to stdout (Vector will collect)
             await self._emit_usage_log(
@@ -684,7 +692,8 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             }
 
             # Cache for 10 minutes
-            await redis_manager.redis.setex(cache_key, 600, json.dumps(policy))
+            await redis_manager.redis.setex(cache_key, 600, json.dumps(policy, default=_json_default))
+
 
             logger.info(
                 f"User policy loaded from DB: {user_id} → "
@@ -781,7 +790,8 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             }
 
             # Cache for 10 minutes
-            await redis_manager.redis.setex(cache_key, 600, json.dumps(policy))
+            await redis_manager.redis.setex(cache_key, 600, json.dumps(policy, default=_json_default))
+
 
             logger.info(f"Team policy loaded from DB: {team_id} → limit={policy['daily_limit']}")
             return policy

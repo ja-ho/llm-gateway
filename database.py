@@ -97,7 +97,7 @@ class EnterpriseDatabaseManager:
                     user_id,
                     start_of_day,
                     end_of_day,
-                    timeout=0.15  # 150ms timeout (stability for 10K users)
+                    # timeout inherited from pool command_timeout
                 )
 
                 logger.info(
@@ -161,7 +161,7 @@ class EnterpriseDatabaseManager:
                     WHERE u.id = $1
                     """,
                     user_id,
-                    timeout=0.15  # 150ms timeout (stability for 10K users)
+                    # timeout inherited from pool command_timeout
                 )
 
                 if row:
@@ -220,7 +220,7 @@ class EnterpriseDatabaseManager:
                       AND u.is_active = TRUE
                     """,
                     api_key_hash,
-                    timeout=0.15  # 150ms timeout (stability for 10K users)
+                    # timeout inherited from pool command_timeout
                 )
 
                 return dict(row) if row else None
@@ -547,7 +547,7 @@ class EnterpriseDatabaseManager:
                     WHERE id = $1
                     """,
                     team_id,
-                    timeout=0.15  # 150ms timeout (stability for 10K users)
+                    # timeout inherited from pool command_timeout
                 )
                 return dict(row) if row else None
 
@@ -1217,7 +1217,7 @@ class EnterpriseDatabaseManager:
                     WHERE id = $1
                     """,
                     policy_id,
-                    timeout=0.15  # 150ms timeout (stability for 10K users)
+                    # timeout inherited from pool command_timeout
                 )
                 return dict(row) if row else None
 
