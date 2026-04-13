@@ -395,7 +395,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                     "completion": completion_tokens,
                     "total": total_tokens,
                 },
-                latency_ms=int((end_time - start_time) * 1000),
+                latency_ms=int((end_time - start_time).total_seconds() * 1000),
                 metadata=metadata,
             )
 
@@ -587,7 +587,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
         # We have the lock, query PostgreSQL
         try:
             usage = await db_manager.get_daily_usage_from_db(
-                user_id, date_str, timeout=self.db_timeout
+                user_id, date_str
             )
 
             # Set in Redis with staggered expiration
@@ -667,10 +667,8 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
 
             # Handle JSONB parsing if needed
             if isinstance(allowed_models, str):
-                import json
                 allowed_models = json.loads(allowed_models)
             if isinstance(allowed_routes, str):
-                import json
                 allowed_routes = json.loads(allowed_routes)
 
             # Transform database format to callback format
