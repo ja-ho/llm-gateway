@@ -111,6 +111,176 @@
 - Connection pool: 200개
 - Timeout: 100ms (fail fast)
 
+### Redis 키 명명 규칙
+
+**명명 원칙:**
+1. **계층 구조**: `{카테고리}:{엔티티}:{식별자}:{추가정보}`
+2. **소문자 + snake_case**: 일관된 스타일
+3. **명확한 접두사**: 카테고리별 구분
+4. **TTL 명시**: 주석으로 만료 정책 표시
+
+#### 키 카테고리
+
+**1. 인증 (auth:)**
+```
+auth:api_key:{api_key_hash}
+├─ 값: user_id
+├─ TTL: 300초 (5분)
+└─ 용도: API 키 인증 캐시
+```
+
+**2. 정책 (policy:)**
+```
+policy:daily_limit:{user_id}
+├─ 값: JSON (정책 전체)
+├─ TTL: 600초 (10분)
+└─ 용도: 사용자 정책 캐시
+
+policy:team:{team_id}
+├─ 값: JSON (팀 정책)
+├─ TTL: 600초 (10분)
+└─ 용도: 팀 정책 캐시
+
+policy:schedule:agent:{agent_id}
+├─ 값: JSON (시간대별 스케줄)
+├─ TTL: 영구 (수동 업데이트)
+└─ 용도: 에이전트 시간대별 정책
+
+policy:schedule:team:{team_id}
+├─ 값: JSON (시간대별 스케줄)
+├─ TTL: 영구 (수동 업데이트)
+└─ 용도: 팀 시간대별 정책
+```
+
+**3. 사용량 추적 (usage:)**
+```
+usage:daily:{user_id}:{YYYYMMDD}
+├─ 값: 토큰 수 (INT)
+├─ TTL: 자정 + stagger (0-3600초)
+└─ 용도: 일일 토큰 사용량
+
+usage:weekly:{user_id}:{YYYYWNN}
+├─ 값: 토큰 수 (INT)
+├─ TTL: 주 종료 + 1일
+└─ 용도: 주간 토큰 사용량 (미구현)
+
+usage:monthly:{user_id}:{YYYYMM}
+├─ 값: 토큰 수 (INT)
+├─ TTL: 월 종료 + 1일
+└─ 용도: 월간 토큰 사용량 (미구현)
+```
+
+**4. 모델별 사용량 (model_tokens:)** ← Migration 004
+```
+model_tokens:{user_id}:{period_key}
+├─ 타입: HASH
+├─ 필드: {model_name}: {token_count}
+├─ 예시:
+│  ├─ claude-3-5-sonnet: 1500000
+│  ├─ gpt-4: 500000
+│  └─ claude-3-haiku: 200000
+├─ TTL: period별 (daily=2일, weekly=8일, monthly=32일)
+└─ 용도: 모델 변환 정책 - 모델별 토큰 제한
+
+period_key 형식:
+├─ daily:   20260414
+├─ weekly:  2026W15 (ISO week, Monday-based)
+└─ monthly: 202604
+```
+
+**5. RPM 제한 (rpm:)**
+```
+rpm:{user_id}:{YYYYMMDDHHMM}
+├─ 값: 요청 수 (INT)
+├─ TTL: 60초 (1분)
+└─ 용도: RPM throttling (분당 요청 제한)
+
+예시: rpm:user123:202604141530 (2026-04-14 15:30)
+```
+
+**6. 세션 관리 (session:)**
+```
+session:{user_id}:{client_fingerprint}
+├─ 값: session_id
+├─ TTL: 86400초 (24시간)
+└─ 용도: 세션 ID 매핑
+
+session_verify:{session_id}
+├─ 값: user_id
+├─ TTL: 86400초 (24시간)
+└─ 용도: 세션 소유권 검증 (보안)
+
+client_fingerprint = md5(user_agent + ip_address)
+```
+
+**7. 분산 락 (lock:)**
+```
+lock:{원본_키}
+├─ 값: UUID (lock owner)
+├─ TTL: 5초 (cold start lock)
+└─ 용도: Cold Start 경쟁 조건 방지
+
+예시: lock:usage:daily:user123:20260414
+```
+
+#### 키 네이밍 패턴
+
+**날짜/시간 형식:**
+- `YYYYMMDD`: 일별 (20260414)
+- `YYYYWNN`: 주별 ISO week (2026W15, Monday-based)
+- `YYYYMM`: 월별 (202604)
+- `YYYYMMDDHHMM`: 분별 (202604141530)
+
+**해시 형식:**
+- API 키: SHA256 hex (64자)
+- 지문: MD5 hex (32자)
+- Lock owner: UUID v4
+
+**TTL 전략:**
+- **인증/정책 캐시**: 5-10분 (자주 변경)
+- **사용량 카운터**: 기간 종료 + 여유 (1-2일)
+- **RPM 카운터**: 60초 (1분 단위)
+- **세션**: 24시간 (sliding window)
+- **락**: 5초 (자동 해제)
+
+#### Redis Hash 최적화 가이드
+
+**사용 시기:**
+- 관련된 여러 필드를 그룹화할 때
+- 키 개수를 줄여야 할 때
+- 원자적 필드 업데이트가 필요할 때
+
+**예시: 모델별 사용량 (Migration 004)**
+
+❌ **비효율적** (개별 키):
+```
+model_tokens:user123:claude-3-5-sonnet:20260414 → 1500000
+model_tokens:user123:gpt-4:20260414 → 500000
+model_tokens:user123:claude-3-haiku:20260414 → 200000
+→ 1000 users × 3 models × 30 days = 90,000 keys/월
+```
+
+✅ **효율적** (Hash):
+```
+model_tokens:user123:20260414 → HASH
+  ├─ claude-3-5-sonnet: 1500000
+  ├─ gpt-4: 500000
+  └─ claude-3-haiku: 200000
+→ 1000 users × 30 days = 30,000 keys/월 (67% 감소!)
+```
+
+**Hash 명령어:**
+```python
+# 조회
+await redis.hget("model_tokens:user123:20260414", "claude-3-5-sonnet")
+
+# 증가 (원자적)
+await redis.hincrby("model_tokens:user123:20260414", "gpt-4", 1000)
+
+# 전체 조회
+await redis.hgetall("model_tokens:user123:20260414")
+```
+
 ### 3. database_v2.py
 
 **책임:**
