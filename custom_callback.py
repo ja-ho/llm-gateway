@@ -411,7 +411,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
 
             logger.debug(
                 f"Usage logged: user={user_id}, tokens={total_tokens}, "
-                f"latency={(end_time - start_time)*1000:.1f}ms"
+                f"latency={(end_time - start_time).total_seconds()*1000:.1f}ms"
             )
 
         except Exception as e:
@@ -1215,7 +1215,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             endpoint=endpoint,
             method="POST",
             status_code=200,  # Success case only (errors handled separately)
-            latency_ms=int((end_time - start_time) * 1000),
+            latency_ms=int((end_time - start_time).total_seconds() * 1000),
             metadata=audit_metadata
         )
 
