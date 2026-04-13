@@ -349,8 +349,11 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
         Performance: < 1ms (Redis INCRBY + stdout write)
         """
         try:
-            # Extract metadata
+            # Extract metadata (LiteLLM may pass it at top-level or inside litellm_params)
             metadata = kwargs.get("metadata", {})
+            if not metadata.get("_user_id"):
+                litellm_params = kwargs.get("litellm_params", {})
+                metadata = litellm_params.get("metadata", metadata)
             user_id = metadata.get("_user_id")
 
             if not user_id:
