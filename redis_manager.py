@@ -13,6 +13,7 @@ New Features:
 import redis.asyncio as aioredis
 from redis.asyncio.cluster import RedisCluster
 import os
+import socket
 import hashlib
 from typing import Optional, Union
 from datetime import datetime, timedelta, timezone
@@ -73,9 +74,9 @@ class EnterpriseRedisManager:
             socket_connect_timeout=0.2,
             socket_keepalive=True,
             socket_keepalive_options={
-                1: 1,  # TCP_KEEPIDLE
-                2: 1,  # TCP_KEEPINTVL
-                3: 3,  # TCP_KEEPCNT
+                socket.TCP_KEEPIDLE: 1,
+                socket.TCP_KEEPINTVL: 1,
+                socket.TCP_KEEPCNT: 3,
             },
             retry_on_timeout=True,
             retry_on_error=[aioredis.ConnectionError, aioredis.TimeoutError],
@@ -109,9 +110,9 @@ class EnterpriseRedisManager:
             socket_connect_timeout=5.0,  # 5 second connect timeout
             socket_keepalive=True,
             socket_keepalive_options={
-                1: 1,  # TCP_KEEPIDLE
-                2: 1,  # TCP_KEEPINTVL
-                3: 3,  # TCP_KEEPCNT
+                socket.TCP_KEEPIDLE: 1,
+                socket.TCP_KEEPINTVL: 1,
+                socket.TCP_KEEPCNT: 3,
             },
             read_from_replicas=True,  # Enable read from replicas for better performance
             cluster_error_retry_attempts=3,
