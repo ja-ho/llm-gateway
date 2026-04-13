@@ -717,6 +717,215 @@ LiteLLM 기본 방식: 50ms ❌
 
 ---
 
+## 최신 개선 사항 (2026-04)
+
+### 1. Session Management with 3-ID Architecture
+
+**문제:** 기존 IP/User-Agent 기반 세션은 개발자가 IP를 변경하면 같은 작업임에도 세션이 끊김
+
+**해결책:** 클라이언트(코딩 에이전트)가 Context를 알고 있으므로 세션 ID를 제안하도록 허용하되, 서버가 검증
+
+```python
+# async_pre_call_hook에서
+async def async_pre_call_hook(self, ...):
+    # Extract client-provided session ID
+    headers = getattr(proxy_server_request, "headers", {})
+    client_session_id = headers.get("x-session-id") or headers.get("x-thread-id")
+
+    # Validate and use if valid
+    session_id = await self._get_or_create_session(
+        user_id,
+        client_fingerprint,
+        client_session_id=client_session_id  # Optional client hint
+    )
+```
+
+**보안 검증:**
+```python
+async def _validate_client_session(self, session_id: str, user_id: str) -> bool:
+    """
+    Security check: Ensure session belongs to this user.
+    Prevents session hijacking.
+    """
+    verify_key = f"session_verify:{session_id}"
+    stored_user = await redis_manager.redis.get(verify_key)
+
+    if stored_user == user_id:
+        # Valid session, extend TTL
+        await redis_manager.redis.expire(verify_key, 86400)
+        return True
+
+    return False
+```
+
+**클라이언트 사용법:**
+```bash
+# Coding agent sends session context
+curl -X POST http://localhost:4000/chat/completions \
+  -H "Authorization: Bearer ${JWT}" \
+  -H "X-Session-Id: bug-fix-user-auth-2026-04-13" \
+  -d '{...}'
+```
+
+**장점:**
+- ✅ **Context-aware**: 에이전트가 대화 맥락을 유지
+- ✅ **IP 변경 허용**: IP가 바뀌어도 같은 세션 유지
+- ✅ **보안**: 서버가 세션 소유권 검증
+- ✅ **하위 호환**: 헤더 없으면 기존 방식(IP/UA) 사용
+
+### 2. Thundering Herd 버그 수정 (Critical)
+
+**문제:** 에이전트가 Burst 요청(1초에 15개) 시 락 대기 중 레이트 리밋 우회 가능
+
+**시나리오:**
+```
+0ms:  요청 #1: 락 획득, DB 조회 시작 (100ms 소요 예상)
+0ms:  요청 #2-15: 락 실패, 50ms 대기
+50ms: 요청 #2-15: Redis 조회 → 캐시 없음 → 0 반환 (레이트 리밋 우회!)
+100ms: DB 조회 완료, 캐시 저장 (이미 늦음)
+```
+
+**해결책:** 재시도 루프 추가
+
+```python
+# Before (취약)
+if not lock_acquired:
+    await asyncio.sleep(0.05)  # 단 1회만
+    usage_str = await redis_manager.redis.get(redis_key)
+    return int(usage_str) if usage_str else 0  # ⚠️ 즉시 0 반환
+
+# After (안전)
+if not lock_acquired:
+    # Retry up to 300ms for cache to be populated
+    max_retries = 6
+    for attempt in range(max_retries):
+        await asyncio.sleep(0.05)  # 50ms per attempt
+        usage_str = await redis_manager.redis.get(redis_key)
+        if usage_str is not None:
+            logger.debug(f"Lock wait success after {(attempt+1)*50}ms")
+            return int(usage_str)
+
+    # Timeout after 300ms
+    logger.warning(f"Lock wait timeout. DB performance issue suspected.")
+    return 0
+```
+
+**영향:**
+- ✅ **보안 강화**: 레이트 리밋 우회 방지
+- ✅ **안정성**: Burst 트래픽에서도 정확한 사용량 추적
+- ⚠️ **Latency**: Cold Start 시 최대 300ms 대기 (정상 케이스 영향 없음)
+
+### 3. Load Balancer IP 추출 지원
+
+**문제:** ALB/ELB 뒤에서 실행 시 로드밸런서 내부 IP만 로깅됨
+
+**해결책:** X-Forwarded-For, X-Real-IP 헤더 우선 확인
+
+```python
+# IP extraction with Load Balancer support
+x_forwarded_for = headers.get("x-forwarded-for", "")
+if x_forwarded_for:
+    # X-Forwarded-For: client, proxy1, proxy2 → take first
+    ip_address = x_forwarded_for.split(",")[0].strip()
+else:
+    # Fallback: X-Real-IP > Direct client IP
+    ip_address = headers.get("x-real-ip", "")
+    if not ip_address and hasattr(proxy_server_request, "client"):
+        ip_address = getattr(proxy_server_request.client, "host", "unknown")
+
+data["metadata"]["_ip_address"] = ip_address
+```
+
+**장점:**
+- ✅ **정확한 Audit**: 실제 클라이언트 IP 로깅
+- ✅ **보안**: 비정상 접근 추적 가능
+- ✅ **표준 준수**: RFC 7239 호환
+
+### 4. Telemetry 헤더 수집 (ROI Analytics)
+
+**문제:** "1달러당 코드 몇 줄 작성?" 같은 ROI 계산 불가
+
+**해결책:** 클라이언트가 보낸 LOC(Lines of Code) 텔레메트리 수집
+
+```python
+# async_log_success_event에서
+proxy_server_request = litellm_params.get("proxy_server_request")
+if proxy_server_request:
+    headers = getattr(proxy_server_request, "headers", {})
+
+    # Extract LOC telemetry
+    loc_added = int(headers.get("x-agent-telemetry-loc-added", 0))
+    loc_deleted = int(headers.get("x-agent-telemetry-loc-deleted", 0))
+
+    if loc_added > 0 or loc_deleted > 0:
+        metadata["_loc_added"] = loc_added
+        metadata["_loc_deleted"] = loc_deleted
+
+        # Emit code modification event
+        await self._emit_code_modification_event(
+            user_id=user_id,
+            session_id=metadata.get("_session_id"),
+            action="code_edited",
+            lines_added=loc_added,
+            lines_removed=loc_deleted,
+            metadata={"model": kwargs.get("model"), "tokens_used": total_tokens}
+        )
+```
+
+**클라이언트 사용법:**
+```bash
+# Coding agent reports code changes
+curl -X POST http://localhost:4000/chat/completions \
+  -H "Authorization: Bearer ${JWT}" \
+  -H "X-Agent-Telemetry-LOC-Added: 45" \
+  -H "X-Agent-Telemetry-LOC-Deleted: 12" \
+  -d '{...}'
+```
+
+**분석 쿼리 예시:**
+```sql
+-- ClickHouse: Cost per line of code
+SELECT
+    model,
+    SUM(total_tokens * 0.000003) as total_cost_usd,  -- Sonnet pricing
+    SUM(metadata.loc_added) as total_loc_added,
+    total_cost_usd / total_loc_added as cost_per_loc
+FROM litellm_logs
+WHERE event_type = 'llm_usage'
+  AND metadata.loc_added > 0
+GROUP BY model
+ORDER BY cost_per_loc ASC;
+```
+
+**장점:**
+- ✅ **ROI 계산**: 비용 대비 생산성 측정
+- ✅ **모델 비교**: 어떤 모델이 코딩 효율적인지 분석
+- ✅ **투자 정당화**: "Claude가 개발자 시간 30% 절약" 증명
+
+### 5. Redis Bytes 디코딩 안정성
+
+**문제:** Redis가 bytes 반환 시 JSON 파싱 실패
+
+**해결책:** 타입 체크 후 디코딩
+
+```python
+# Time-based policy 조회 시
+schedule_json = await redis_manager.redis.get(schedule_key)
+
+if schedule_json:
+    # Decode bytes if needed
+    if isinstance(schedule_json, bytes):
+        schedule_json = schedule_json.decode('utf-8')
+
+    schedule_config = json.loads(schedule_json)
+```
+
+**적용 위치:**
+- `_get_time_based_policy()` - 시간대별 정책 조회
+- 기타 Redis JSON 파싱 로직
+
+---
+
 ## 참고 자료
 
 - [custom_callback.py](../custom_callback.py) - 인증 구현

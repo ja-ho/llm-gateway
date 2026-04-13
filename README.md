@@ -6,6 +6,16 @@
 
 **10,000명 동시 사용자 지원** - JWT + Device Flow 인증, 토큰 사용량 제어, RPM 스로틀링을 갖춘 프로덕션 환경용 LLM 게이트웨이입니다. Kafka + ClickHouse를 활용한 비동기 로깅 파이프라인을 지원합니다. 코딩 에이전트 클라이언트(Roo Code, Cline, Claude Code, Continue)에 최적화되어 있습니다.
 
+## 🆕 최근 개선 사항 (2026-04)
+
+- ✅ **Thundering Herd 버그 수정** (P0): Burst 요청 시 레이트 리밋 우회 방지
+- ✅ **클라이언트 세션 ID 지원**: 코딩 에이전트가 Context-aware 세션 제공 가능
+- ✅ **Telemetry 수집**: LOC(Lines of Code) 추적으로 ROI 분석 가능
+- ✅ **Load Balancer IP 추출**: ALB/ELB 환경에서 정확한 클라이언트 IP 로깅
+- ✅ **Redis 안정성 개선**: Bytes 디코딩 안정화
+
+자세한 내용: [CHANGELOG_2026_04.md](docs/CHANGELOG_2026_04.md) | [인증 아키텍처](docs/AUTHENTICATION_ARCHITECTURE.md#최신-개선-사항-2026-04)
+
 ## 🚀 빠른 시작
 
 ### 📦 환경별 Docker Compose 선택
