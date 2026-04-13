@@ -147,7 +147,20 @@ class ClickHouseAnalyticsWorker:
     def transform_llm_usage(self, event: Dict[str, Any]) -> Dict[str, Any]:
         """Transform llm_usage event for ClickHouse."""
         metadata = event.get("metadata", {})
-        tokens = event.get("tokens", {})
+
+        # Token fields are already flattened by Vector (not in nested object)
+        # Vector transforms: .tokens.prompt -> .prompt_tokens, then deletes .tokens
+        # So we read directly from event, not from tokens object
+        prompt_tokens = event.get("prompt_tokens", 0)
+        completion_tokens = event.get("completion_tokens", 0)
+        total_tokens = event.get("total_tokens", 0)
+
+        # Fallback: If Vector didn't flatten (old data or direct Kafka), try nested object
+        if total_tokens == 0 and "tokens" in event:
+            tokens = event.get("tokens", {})
+            prompt_tokens = tokens.get("prompt", 0)
+            completion_tokens = tokens.get("completion", 0)
+            total_tokens = tokens.get("total", 0)
 
         return {
             "timestamp": event.get("timestamp"),
@@ -162,11 +175,11 @@ class ClickHouseAnalyticsWorker:
             "agent_type": metadata.get("agent_type", ""),
             "session_id": metadata.get("session_id", ""),
             "model": event.get("model", ""),
-            "prompt_tokens": tokens.get("prompt", 0),
-            "completion_tokens": tokens.get("completion", 0),
-            "total_tokens": tokens.get("total", 0),
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
             "latency_ms": event.get("latency_ms", 0),
-            "estimated_cost": 0.0,  # Will be calculated by ClickHouse or enriched
+            "estimated_cost": event.get("estimated_cost", 0.0),  # Vector calculates this
             "policy_mode": metadata.get("policy_mode", ""),
             "fallback_applied": metadata.get("fallback_applied", False),
             "original_model": metadata.get("original_model", ""),
