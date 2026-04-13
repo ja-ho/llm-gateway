@@ -195,6 +195,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 role = policy.get("role", "user")
 
             # Apply time-based policy (P2 Feature)
+            agent_id = policy.get("agent_id")
             policy = await self._get_time_based_policy(policy, team_id=team_id, agent_id=agent_id)
 
             daily_limit = policy.get("daily_limit", 0)
