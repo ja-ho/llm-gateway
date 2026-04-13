@@ -103,14 +103,8 @@ transforms:
         .estimated_cost = (to_float!(.total_tokens) / 1000.0) * model_cost_per_1k
       }
 
-      # Extract date components for partitioning
-      if exists(.timestamp) {
-        parsed_time = parse_timestamp!(string!(.timestamp), format: "%+")
-        .date = format_timestamp!(parsed_time, format: "%Y-%m-%d")
-        .hour = format_timestamp!(parsed_time, format: "%H")
-      }
-
       # Remove Vector-added fields not in ClickHouse schema
+      # Note: date/hour are NOT sent — ClickHouse computes them via DEFAULT from timestamp
       del(.vector_timestamp)
       del(.source_host)
 
@@ -223,7 +217,7 @@ sinks:
     type: http
     inputs:
       - clickhouse_route.llm_usage
-    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&input_format_skip_unknown_fields=1&query=INSERT+INTO+llm_usage_logs+FORMAT+JSONEachRow"
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&input_format_skip_unknown_fields=1&date_time_input_format=best_effort&query=INSERT+INTO+llm_usage_logs+FORMAT+JSONEachRow"
     method: post
     encoding:
       codec: json
@@ -244,7 +238,7 @@ sinks:
     type: http
     inputs:
       - clickhouse_route.session_event
-    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&input_format_skip_unknown_fields=1&query=INSERT+INTO+session_events+FORMAT+JSONEachRow"
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&input_format_skip_unknown_fields=1&date_time_input_format=best_effort&query=INSERT+INTO+session_events+FORMAT+JSONEachRow"
     method: post
     encoding:
       codec: json
@@ -265,7 +259,7 @@ sinks:
     type: http
     inputs:
       - clickhouse_route.audit_events
-    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&input_format_skip_unknown_fields=1&query=INSERT+INTO+audit_events+FORMAT+JSONEachRow"
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&input_format_skip_unknown_fields=1&date_time_input_format=best_effort&query=INSERT+INTO+audit_events+FORMAT+JSONEachRow"
     method: post
     encoding:
       codec: json
@@ -286,7 +280,7 @@ sinks:
     type: http
     inputs:
       - clickhouse_route.code_activity
-    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&input_format_skip_unknown_fields=1&query=INSERT+INTO+code_activity+FORMAT+JSONEachRow"
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&input_format_skip_unknown_fields=1&date_time_input_format=best_effort&query=INSERT+INTO+code_activity+FORMAT+JSONEachRow"
     method: post
     encoding:
       codec: json
