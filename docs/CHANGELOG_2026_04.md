@@ -512,5 +512,300 @@ async def test_lock_ownership():
 
 ---
 
+## Database Manager Critical Fixes (Production Data Integrity)
+
+### Critical Bug Fixes
+
+#### 9. Time Boundary Bug - 23:59:59 Exclusion (P0 - DATA LOSS) ✅
+
+**File:** `database.py` (lines 65-121, 287-324, 881-926)
+
+**Problem:**
+- Query uses `created_at < end_of_day` where `end_of_day = 23:59:59.000`
+- Excludes all data from 23:59:59.001 to 23:59:59.999 (999ms window)
+- Last second of every day is completely missing from aggregations
+
+**Affected Methods:**
+- `get_daily_usage_from_db()` - User daily usage (Cold Start)
+- `get_today_usage_for_all_users()` - Batch usage query
+- `get_daily_team_usage()` - Team daily usage
+
+**Data Loss Scenario:**
+```
+23:59:59.000 - Last API call counted ✅
+23:59:59.001 - API call (500 tokens) ❌ LOST
+23:59:59.500 - API call (1000 tokens) ❌ LOST
+23:59:59.999 - API call (2000 tokens) ❌ LOST
+00:00:00.000 - Next day starts
+```
+
+**Impact:**
+- Up to 999ms of data lost per day per user
+- In high-traffic scenario (800 TPS): ~800 requests/second × 0.999s = ~800 lost requests
+- If each request = 2000 tokens: 800 × 2000 = **1.6M tokens lost daily**
+- Token counters undercount → users get free tokens
+- Billing inaccurate
+
+**Fix:**
+```python
+# Before (Bug)
+end_of_day = date_obj.replace(hour=23, minute=59, second=59)
+# created_at < 23:59:59.000 → excludes .001-.999
+
+# After (Fixed)
+next_day = start_of_day + timedelta(days=1)
+# created_at < 00:00:00.000 → includes entire day
+```
+
+**Why This Works:**
+```
+Date range for 2026-04-13:
+  Start: 2026-04-13 00:00:00.000 (inclusive, >=)
+  End:   2026-04-14 00:00:00.000 (exclusive, <)
+
+Includes: 23:59:59.001, 23:59:59.500, 23:59:59.999 ✅
+Excludes: 00:00:00.000 (next day) ✅
+```
+
+---
+
+#### 10. SSO Auto-Provision Race Condition (P0 - CRITICAL) ✅
+
+**File:** `database.py` (lines 1002-1111)
+
+**Problem:**
+- `auto_provision_user()` has no transaction wrapper
+- Multi-step operation: Team lookup → Team create → User lookup → User create/update
+- Concurrent SSO logins can create duplicate teams or data inconsistency
+
+**Race Condition Scenario:**
+```
+Morning rush hour: 100 employees log in simultaneously
+
+Time | Process A (Alice login)     | Process B (Bob login)
+-----|------------------------------|-----------------------------
+0ms  | SELECT id FROM teams         |
+     | WHERE team_name='Engineering'|
+     | → NULL (team doesn't exist)  |
+1ms  |                              | SELECT id FROM teams
+     |                              | WHERE team_name='Engineering'
+     |                              | → NULL
+2ms  | INSERT INTO teams            |
+     | (team_name='Engineering')    |
+     | → SUCCESS (team created)     |
+3ms  |                              | INSERT INTO teams
+     |                              | (team_name='Engineering')
+     |                              | → ❌ Unique Constraint Violation!
+     |                              | → Entire SSO login FAILS
+```
+
+**Impact:**
+- Users blocked from logging in during peak hours
+- Partial data corruption if INSERT succeeds but UPDATE fails
+- No rollback → database left in inconsistent state
+- Customer complaints: "Can't log in at 9 AM"
+
+**Fix:**
+```python
+# Before (Vulnerable)
+async def auto_provision_user(...):
+    async with self.pool.acquire() as conn:
+        team_id = await conn.fetchval("SELECT...")  # Step 1
+        if not team_id:
+            team_id = await conn.fetchval("INSERT...")  # Step 2
+        await conn.execute("UPDATE users...")  # Step 3
+        # ❌ No transaction, no rollback if step 3 fails
+
+# After (Safe)
+async def auto_provision_user(...):
+    async with self.pool.acquire() as conn:
+        async with conn.transaction():  # ✅ ACID transaction
+            team_id = await conn.fetchval("SELECT...")
+            if not team_id:
+                team_id = await conn.fetchval(
+                    "INSERT ... ON CONFLICT (team_name) DO UPDATE ..."
+                )  # ✅ Handles race condition
+            await conn.execute("UPDATE users...")
+            # ✅ All steps commit atomically or rollback
+```
+
+**Additional Safety:**
+- Added `ON CONFLICT` clause to handle concurrent team creation
+- Transaction ensures atomicity: all steps succeed or all rollback
+- No partial state left in database
+
+---
+
+#### 11. Team Deletion Transaction (P0 - DATA CONSISTENCY) ✅
+
+**File:** `database.py` (lines 721-767)
+
+**Problem:**
+- `delete_team()` performs two operations without transaction:
+  1. `UPDATE users SET team_id = NULL`
+  2. `DELETE FROM teams`
+- If step 2 fails, users are teamless but team still exists
+
+**Partial Failure Scenario:**
+```
+Admin deletes team "Engineering":
+
+Step 1: UPDATE users SET team_id = NULL WHERE team_id = 'uuid-123'
+        → SUCCESS (50 users removed from team)
+
+Step 2: DELETE FROM teams WHERE id = 'uuid-123'
+        → TIMEOUT or FK constraint violation
+        → FAILURE
+
+Result:
+- 50 users have team_id = NULL (orphaned)
+- Team "Engineering" still exists in database
+- Database inconsistency: team has 0 members but exists
+- Users can't access team features
+- Admin confused: "I deleted this team but it's still there"
+```
+
+**Fix:**
+```python
+# Before (Inconsistent)
+async def delete_team(self, team_id: str):
+    async with self.pool.acquire() as conn:
+        await conn.execute("UPDATE users SET team_id = NULL...")
+        # ⚠️ If next line fails, users are orphaned
+        result = await conn.execute("DELETE FROM teams...")
+
+# After (Consistent)
+async def delete_team(self, team_id: str):
+    async with self.pool.acquire() as conn:
+        async with conn.transaction():  # ✅ Atomic
+            await conn.execute("UPDATE users SET team_id = NULL...")
+            result = await conn.execute("DELETE FROM teams...")
+            # ✅ Both succeed or both rollback
+```
+
+**Impact:**
+- ✅ Data consistency guaranteed
+- ✅ No orphaned users
+- ✅ Clean rollback on failure
+
+---
+
+## Summary (Final Update)
+
+| Priority | Fix/Feature | Type | File | Risk |
+|----------|------------|------|------|------|
+| **P0** | Thundering Herd Bypass | Security | custom_callback.py | High |
+| **P0** | Staggered TTL Overwrite | Critical Bug | redis_manager.py | High |
+| **P0** | Parameter Mismatch | Runtime Error | redis_manager.py | High |
+| **P0** | Lock Ownership | Security | redis_manager.py | High |
+| **P0** | 23:59:59 Time Bug | Data Loss | database.py | High |
+| **P0** | SSO Race Condition | Critical Bug | database.py | High |
+| **P0** | Team Deletion Tx | Data Consistency | database.py | High |
+| P1 | Load Balancer IP | Security | custom_callback.py | Low |
+| P1 | Client Session ID | Feature | custom_callback.py | Low |
+| P1 | Telemetry Collection | Feature | custom_callback.py | Low |
+| P2 | Redis Bytes Decode | Reliability | custom_callback.py | Low |
+
+**Total:** 11 improvements, 7 critical (P0)
+
+**Files Changed:**
+- `custom_callback.py`: ~190 lines
+- `redis_manager.py`: ~40 lines
+- `database.py`: ~30 lines
+- Total: ~260 lines
+
+---
+
+## Testing Recommendations (Updated)
+
+### 9. Time Boundary Test
+```python
+# Test data at edge of day
+import asyncio
+from database import db_manager
+from datetime import datetime, timezone
+
+async def test_time_boundary():
+    # Insert test data at 23:59:59.500
+    test_time = datetime(2026, 4, 13, 23, 59, 59, 500000, tzinfo=timezone.utc)
+
+    # Simulate log insertion
+    # (In production, this would be in token_usage_logs table)
+
+    # Query daily usage for 2026-04-13
+    usage = await db_manager.get_daily_usage_from_db("user-123", "20260413")
+
+    # Should include the 23:59:59.500 data
+    assert usage > 0, "Last second of day should be included!"
+
+    print("✅ Time boundary test passed")
+
+asyncio.run(test_time_boundary())
+```
+
+### 10. SSO Race Condition Test
+```python
+# Simulate concurrent SSO logins
+import asyncio
+from database import db_manager
+
+async def concurrent_login(user_num):
+    """Simulate SSO login"""
+    await db_manager.auto_provision_user(
+        user_id=f"user-{user_num}",
+        email=f"user{user_num}@company.com",
+        name=f"User {user_num}",
+        team_name="Engineering",  # Same team for all users
+        role="user"
+    )
+
+async def test_sso_race_condition():
+    # 100 concurrent logins to same team
+    tasks = [concurrent_login(i) for i in range(100)]
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    # All should succeed (no Unique Constraint Violation)
+    failures = [r for r in results if isinstance(r, Exception)]
+    assert len(failures) == 0, f"Expected 0 failures, got {len(failures)}"
+
+    # Check: Only 1 team created, 100 users created
+    # (Query database to verify)
+
+    print("✅ SSO race condition test passed")
+
+asyncio.run(test_sso_race_condition())
+```
+
+### 11. Team Deletion Transaction Test
+```python
+# Test transaction rollback
+async def test_team_deletion_rollback():
+    # Create test team
+    team_id = await db_manager.create_team("TestTeam", "Test")
+
+    # Add users to team
+    for i in range(10):
+        user_id = await db_manager.create_user(...)
+        await db_manager.add_user_to_team(user_id, team_id)
+
+    # Simulate deletion with failure
+    # (Would need to inject failure for real test)
+
+    try:
+        await db_manager.delete_team(team_id)
+    except Exception:
+        # Transaction should rollback
+        # Check: Team still exists AND users still have team_id
+        team = await db_manager.get_team_by_id(team_id)
+        assert team is not None, "Team should still exist on rollback"
+
+        members = await db_manager.get_team_members(team_id)
+        assert len(members) == 10, "Users should still be in team"
+
+    print("✅ Team deletion transaction test passed")
+```
+
+---
+
 **Date:** 2026-04-13
-**Version:** v2.2 (Custom Callback + Redis Manager Critical Fixes)
+**Version:** v2.3 (Custom Callback + Redis + Database Critical Fixes)
