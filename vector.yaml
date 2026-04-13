@@ -55,7 +55,7 @@ transforms:
 
       # Process multiple event types (LLM usage + analytics/audit events)
       valid_events = ["llm_usage", "llm_failure", "session_event", "api_request", "tool_permission", "tool_execution", "code_modification", "git_activity"]
-      if !contains(valid_events, .event_type) {
+      if !includes(valid_events, .event_type) {
         abort
       }
 
@@ -94,7 +94,7 @@ transforms:
       - enrich
     condition: |
       # Exclude test users
-      !contains(["test_user", "demo_user"], .user_id)
+      !includes(["test_user", "demo_user"], .user_id)
 
   # Route events by type for ClickHouse
   route_by_event_type:
