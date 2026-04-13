@@ -91,7 +91,7 @@ transforms:
       }
 
       # Calculate cost (example: $0.01 per 1000 tokens for Claude Sonnet)
-      if .total_tokens > 0 {
+      if exists(.total_tokens) && to_int(.total_tokens) ?? 0 > 0 {
         model_cost_per_1k = if contains(string!(.model), "claude-3-5-sonnet") {
           0.015
         } else if contains(string!(.model), "claude-3-haiku") {
