@@ -145,6 +145,13 @@ class EnterpriseDatabaseManager:
                         COALESCE(agent_p.monthly_token_limit, team_p.monthly_token_limit, user_p.monthly_token_limit, 0) as monthly_token_limit,
                         COALESCE(agent_p.over_limit_action, team_p.over_limit_action, user_p.over_limit_action, 'BLOCK') as over_limit_action,
                         COALESCE(agent_p.fallback_model, team_p.fallback_model, user_p.fallback_model) as fallback_model,
+                        COALESCE(agent_p.rpm_limit, team_p.rpm_limit, user_p.rpm_limit, 12) as rpm_limit,
+                        -- Model transformation fields (Migration 004)
+                        COALESCE(agent_p.model_token_limits, team_p.model_token_limits, user_p.model_token_limits, '{}'::jsonb) as model_token_limits,
+                        COALESCE(agent_p.transformation_chain, team_p.transformation_chain, user_p.transformation_chain, '[]'::jsonb) as transformation_chain,
+                        COALESCE(agent_p.model_limit_period, team_p.model_limit_period, user_p.model_limit_period, 'daily') as model_limit_period,
+                        COALESCE(agent_p.enable_model_transformation, team_p.enable_model_transformation, user_p.enable_model_transformation, FALSE) as enable_model_transformation,
+                        -- User/Agent/Group context
                         u.agent_id,
                         a.agent_name,
                         a.agent_type,
@@ -174,6 +181,13 @@ class EnterpriseDatabaseManager:
                     "monthly_token_limit": 0,
                     "over_limit_action": "BLOCK",
                     "fallback_model": None,
+                    "rpm_limit": 12,
+                    # Model transformation defaults
+                    "model_token_limits": {},
+                    "transformation_chain": [],
+                    "model_limit_period": "daily",
+                    "enable_model_transformation": False,
+                    # Context
                     "agent_id": None,
                     "agent_name": None,
                     "agent_type": None,
@@ -1899,6 +1913,54 @@ class EnterpriseDatabaseManager:
         except Exception as e:
             logger.error(f"Error updating hierarchical group {group_id}: {e}")
             return False
+
+    # ========================================================================
+    # Model Transformation Policy Methods (Migration 004)
+    # ========================================================================
+
+    async def get_period_key(self, period_type: str, at_time: Optional[datetime] = None) -> str:
+        """
+        Generate Redis key suffix for model usage tracking.
+
+        Args:
+            period_type: 'daily', 'weekly', or 'monthly'
+            at_time: Timestamp (defaults to now)
+
+        Returns:
+            Period key string (e.g., '20260414', '2026W15', '202604')
+
+        Examples:
+            daily   → '20260414'
+            weekly  → '2026W15' (ISO week, Monday-based)
+            monthly → '202604'
+        """
+        try:
+            if at_time is None:
+                at_time = datetime.now(timezone.utc)
+
+            async with self.pool.acquire() as conn:
+                result = await conn.fetchval(
+                    """
+                    SELECT get_model_usage_period_key($1, $2)
+                    """,
+                    period_type,
+                    at_time,
+                    timeout=0.1
+                )
+                return result
+
+        except Exception as e:
+            logger.error(f"Error getting period key for {period_type}: {e}")
+            # Fallback to Python calculation
+            if period_type == 'daily':
+                return at_time.strftime('%Y%m%d')
+            elif period_type == 'weekly':
+                week_num = at_time.isocalendar()[1]
+                return f"{at_time.year}W{week_num:02d}"
+            elif period_type == 'monthly':
+                return at_time.strftime('%Y%m')
+            else:
+                raise ValueError(f"Invalid period_type: {period_type}")
 
     # ========================================================================
     # DEPRECATED: Old batch logger methods (no longer used)

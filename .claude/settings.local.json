@@ -24,7 +24,12 @@
       "Bash(git commit:*)",
       "Bash(git push:*)",
       "Bash(timeout 5 bash:*)",
-      "Bash(git checkout:*)"
+      "Bash(git checkout:*)",
+      "Bash(git merge:*)",
+      "WebSearch",
+      "WebFetch(domain:docs.litellm.ai)",
+      "Bash(docker ps:*)",
+      "Bash(copy \"C:\\\\Users\\\\samsung\\\\llm-gateway\\\\database.py\" \"C:\\\\Users\\\\samsung\\\\llm-gateway\\\\database.py.backup\")"
     ]
   }
 }
