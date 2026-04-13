@@ -172,10 +172,14 @@ sinks:
     type: http
     inputs:
       - route_by_event_type.llm_usage
-    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=llm_gateway&query=INSERT+INTO+llm_usage_logs+FORMAT+JSONEachRow"
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&query=INSERT+INTO+llm_usage_logs+FORMAT+JSONEachRow"
     method: post
     encoding:
       codec: json
+    request:
+      headers:
+        X-ClickHouse-User: "${CLICKHOUSE_USER:-default}"
+        X-ClickHouse-Key: "${CLICKHOUSE_PASSWORD:-}"
     batch:
       max_events: 10000
       timeout_secs: 10
@@ -189,10 +193,14 @@ sinks:
     type: http
     inputs:
       - route_by_event_type.session_event
-    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=llm_gateway&query=INSERT+INTO+session_events+FORMAT+JSONEachRow"
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&query=INSERT+INTO+session_events+FORMAT+JSONEachRow"
     method: post
     encoding:
       codec: json
+    request:
+      headers:
+        X-ClickHouse-User: "${CLICKHOUSE_USER:-default}"
+        X-ClickHouse-Key: "${CLICKHOUSE_PASSWORD:-}"
     batch:
       max_events: 5000
       timeout_secs: 10
@@ -206,10 +214,14 @@ sinks:
     type: http
     inputs:
       - route_by_event_type.audit_events
-    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=llm_gateway&query=INSERT+INTO+audit_events+FORMAT+JSONEachRow"
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&query=INSERT+INTO+audit_events+FORMAT+JSONEachRow"
     method: post
     encoding:
       codec: json
+    request:
+      headers:
+        X-ClickHouse-User: "${CLICKHOUSE_USER:-default}"
+        X-ClickHouse-Key: "${CLICKHOUSE_PASSWORD:-}"
     batch:
       max_events: 10000
       timeout_secs: 10
@@ -223,10 +235,14 @@ sinks:
     type: http
     inputs:
       - route_by_event_type.code_activity
-    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=llm_gateway&query=INSERT+INTO+code_activity+FORMAT+JSONEachRow"
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&query=INSERT+INTO+code_activity+FORMAT+JSONEachRow"
     method: post
     encoding:
       codec: json
+    request:
+      headers:
+        X-ClickHouse-User: "${CLICKHOUSE_USER:-default}"
+        X-ClickHouse-Key: "${CLICKHOUSE_PASSWORD:-}"
     batch:
       max_events: 5000
       timeout_secs: 15

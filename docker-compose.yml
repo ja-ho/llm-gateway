@@ -431,6 +431,8 @@ services:
       - ELASTICSEARCH_ENDPOINT=http://elasticsearch:9200
       - CLICKHOUSE_URL=http://clickhouse:8123
       - CLICKHOUSE_DB=llm_gateway
+      - CLICKHOUSE_USER=default
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:-}
     depends_on:
       kafka:
         condition: service_healthy
