@@ -55,7 +55,7 @@ transforms:
 
       # Process multiple event types (LLM usage + analytics/audit events)
       valid_events = ["llm_usage", "llm_failure", "session_event", "api_request", "tool_permission", "tool_execution", "code_modification", "git_activity"]
-      if !includes(valid_events, .event_type) {
+      if !contains(valid_events, .event_type) {
         abort
       }
 
@@ -67,11 +67,11 @@ transforms:
     source: |
       # Calculate cost (example: $0.01 per 1000 tokens for Claude Sonnet)
       if exists(.tokens.total) {
-        model_cost_per_1k = if includes(string!(.model), "claude-3-5-sonnet") {
+        model_cost_per_1k = if contains(string!(.model), "claude-3-5-sonnet") {
           0.015
-        } else if includes(string!(.model), "claude-3-haiku") {
+        } else if contains(string!(.model), "claude-3-haiku") {
           0.0008
-        } else if includes(string!(.model), "gpt-4") {
+        } else if contains(string!(.model), "gpt-4") {
           0.03
         } else {
           0.01
@@ -94,7 +94,7 @@ transforms:
       - enrich
     condition: |
       # Exclude test users
-      !includes(["test_user", "demo_user"], .user_id)
+      !contains(["test_user", "demo_user"], .user_id)
 
   # Route events by type for ClickHouse
   route_by_event_type:
@@ -245,20 +245,29 @@ sinks:
       codec: json
     compression: gzip
 
-  # Optional: S3 for long-term archival
-  s3_archive:
-    type: aws_s3
+  # Optional: S3 for long-term archival (disabled)
+  # s3_archive:
+  #   type: aws_s3
+  #   inputs:
+  #     - filter
+  #   bucket: "${S3_BUCKET:-llm-usage-logs}"
+  #   region: "${AWS_REGION:-us-east-1}"
+  #   key_prefix: "litellm-usage/year=%Y/month=%m/day=%d/"
+  #   encoding:
+  #     codec: json
+  #   compression: gzip
+  #   batch:
+  #     max_bytes: 104857600  # 100MB per S3 object
+  #     timeout_secs: 300     # Or every 5 minutes
+
+  # Unmatched events (events not matching any route)
+  unmatched_events:
+    type: file
     inputs:
-      - filter
-    bucket: "${S3_BUCKET:-llm-usage-logs}"
-    region: "${AWS_REGION:-us-east-1}"
-    key_prefix: "litellm-usage/year=%Y/month=%m/day=%d/"
+      - route_by_event_type._unmatched
+    path: /var/log/vector/unmatched-events-%Y-%m-%d.log
     encoding:
       codec: json
-    compression: gzip
-    batch:
-      max_bytes: 104857600  # 100MB per S3 object
-      timeout_secs: 300     # Or every 5 minutes
 
   # Prometheus metrics exporter
   prometheus_metrics:
@@ -276,4 +285,4 @@ api:
 
 healthchecks:
   enabled: true
-  require_healthy: true
+  require_healthy: false
