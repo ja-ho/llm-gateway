@@ -413,7 +413,8 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
     async def _initialize(self):
         """Lazy initialization of connections"""
         logger.info("Initializing EnterpriseTokenLoggerEnhanced...")
-        # Redis and DB managers are already initialized via imports
+        await redis_manager.initialize()
+        await db_manager.initialize()
         self.initialized = True
         logger.info("EnterpriseTokenLoggerEnhanced initialized successfully")
 
