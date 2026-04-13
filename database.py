@@ -11,7 +11,7 @@ Key Principle:
 import asyncpg
 import os
 from typing import Optional, Dict, Any, List
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import logging
 
 logger = logging.getLogger(__name__)
@@ -80,10 +80,11 @@ class EnterpriseDatabaseManager:
             - Fail-safe: Returns 0 on error/timeout
         """
         try:
-            # Parse date string to datetime range
+            # Parse date string to datetime range (FIXED: inclusive of entire day)
             date_obj = datetime.strptime(date_str, "%Y%m%d").replace(tzinfo=timezone.utc)
             start_of_day = date_obj
-            end_of_day = date_obj.replace(hour=23, minute=59, second=59)
+            # Use next day midnight for proper time range (23:59:59.999 included)
+            next_day = start_of_day + timedelta(days=1)
 
             async with self.pool.acquire() as conn:
                 result = await conn.fetchval(
@@ -96,8 +97,8 @@ class EnterpriseDatabaseManager:
                     """,
                     user_id,
                     start_of_day,
-                    end_of_day,
-                    # timeout inherited from pool command_timeout
+                    next_day,  # Fixed: now includes 23:59:59.001-999
+                    timeout=0.15  # 150ms timeout (stability for 10K users)
                 )
 
                 logger.info(
@@ -299,7 +300,8 @@ class EnterpriseDatabaseManager:
         try:
             date_obj = datetime.strptime(date_str, "%Y%m%d").replace(tzinfo=timezone.utc)
             start_of_day = date_obj
-            end_of_day = date_obj.replace(hour=23, minute=59, second=59)
+            # Use next day midnight for proper time range (FIXED: 23:59:59.999 included)
+            next_day = start_of_day + timedelta(days=1)
 
             async with self.pool.acquire() as conn:
                 rows = await conn.fetch(
@@ -313,7 +315,7 @@ class EnterpriseDatabaseManager:
                     GROUP BY user_id
                     """,
                     start_of_day,
-                    end_of_day,
+                    next_day,  # Fixed: now includes last second of day
                     timeout=10.0  # Longer timeout for batch operation
                 )
 
@@ -732,35 +734,38 @@ class EnterpriseDatabaseManager:
         """
         try:
             async with self.pool.acquire() as conn:
-                # First, remove team_id from all users
-                await conn.execute(
-                    """
-                    UPDATE users
-                    SET team_id = NULL
-                    WHERE team_id = $1
-                    """,
-                    team_id,
-                    timeout=1.0
-                )
+                # CRITICAL FIX: Wrap in transaction for atomicity
+                # Without this, if DELETE fails, users are left teamless but team still exists
+                async with conn.transaction():
+                    # First, remove team_id from all users
+                    await conn.execute(
+                        """
+                        UPDATE users
+                        SET team_id = NULL
+                        WHERE team_id = $1
+                        """,
+                        team_id,
+                        timeout=1.0
+                    )
 
-                # Then delete the team
-                result = await conn.execute(
-                    """
-                    DELETE FROM teams
-                    WHERE id = $1
-                    """,
-                    team_id,
-                    timeout=1.0
-                )
+                    # Then delete the team
+                    result = await conn.execute(
+                        """
+                        DELETE FROM teams
+                        WHERE id = $1
+                        """,
+                        team_id,
+                        timeout=1.0
+                    )
 
-                rows_affected = int(result.split()[-1]) if result else 0
+                    rows_affected = int(result.split()[-1]) if result else 0
 
-                if rows_affected > 0:
-                    logger.info(f"Deleted team {team_id}")
-                    return True
-                else:
-                    logger.warning(f"Team {team_id} not found")
-                    return False
+                    if rows_affected > 0:
+                        logger.info(f"Deleted team {team_id}")
+                        return True
+                    else:
+                        logger.warning(f"Team {team_id} not found")
+                        return False
 
         except Exception as e:
             logger.error(f"Error deleting team {team_id}: {e}")
@@ -894,7 +899,8 @@ class EnterpriseDatabaseManager:
         try:
             date_obj = datetime.strptime(date_str, "%Y%m%d").replace(tzinfo=timezone.utc)
             start_of_day = date_obj
-            end_of_day = date_obj.replace(hour=23, minute=59, second=59)
+            # Use next day midnight for proper time range (FIXED: 23:59:59.999 included)
+            next_day = start_of_day + timedelta(days=1)
 
             async with self.pool.acquire() as conn:
                 result = await conn.fetchval(
@@ -907,7 +913,7 @@ class EnterpriseDatabaseManager:
                     """,
                     team_id,
                     start_of_day,
-                    end_of_day,
+                    next_day,  # Fixed: now includes last second of day
                     timeout=0.1
                 )
 
@@ -1027,84 +1033,90 @@ class EnterpriseDatabaseManager:
         """
         try:
             async with self.pool.acquire() as conn:
-                # Step 1: Find or create team
-                team_id = None
-                if team_name:
-                    team_id = await conn.fetchval(
-                        """
-                        SELECT id FROM teams WHERE team_name = $1
-                        """,
-                        team_name,
-                        timeout=1.0
-                    )
-
-                    if not team_id:
-                        # Auto-create team with default policy
+                # CRITICAL FIX: Wrap in transaction to prevent race conditions
+                # Without this, concurrent SSO logins can create duplicate teams
+                async with conn.transaction():
+                    # Step 1: Find or create team
+                    team_id = None
+                    if team_name:
                         team_id = await conn.fetchval(
                             """
-                            INSERT INTO teams (team_name, description)
-                            VALUES ($1, $2)
-                            RETURNING id
+                            SELECT id FROM teams WHERE team_name = $1
                             """,
                             team_name,
-                            f"Auto-created from SSO for {team_name}",
                             timeout=1.0
                         )
-                        logger.info(f"Auto-created team: {team_name} (id={team_id})")
 
-                # Step 2: Check if user exists
-                existing_user = await conn.fetchval(
-                    """
-                    SELECT id FROM users WHERE id = $1
-                    """,
-                    user_id,
-                    timeout=1.0
-                )
+                        if not team_id:
+                            # Auto-create team with default policy
+                            # ON CONFLICT DO NOTHING handles race condition
+                            team_id = await conn.fetchval(
+                                """
+                                INSERT INTO teams (team_name, description)
+                                VALUES ($1, $2)
+                                ON CONFLICT (team_name) DO UPDATE
+                                SET team_name = EXCLUDED.team_name
+                                RETURNING id
+                                """,
+                                team_name,
+                                f"Auto-created from SSO for {team_name}",
+                                timeout=1.0
+                            )
+                            logger.info(f"Auto-created team: {team_name} (id={team_id})")
 
-                if existing_user:
-                    # Update existing user (including username in case it changed)
-                    await conn.execute(
+                    # Step 2: Check if user exists
+                    existing_user = await conn.fetchval(
                         """
-                        UPDATE users
-                        SET username = $1,
-                            email = $2,
-                            name = $3,
-                            team_id = $4,
-                            role = $5,
-                            updated_at = CURRENT_TIMESTAMP
-                        WHERE id = $6
+                        SELECT id FROM users WHERE id = $1
                         """,
-                        username or user_id,  # Use username if provided, fallback to user_id
-                        email,
-                        name,
-                        team_id,
-                        role,
                         user_id,
                         timeout=1.0
                     )
-                    logger.info(f"Updated SSO user: {user_id} (username={username}) → team={team_name}, role={role}")
-                else:
-                    # Create new user with temporary API key hash (will be replaced when user generates API key)
-                    import hashlib
-                    temp_api_key_hash = hashlib.sha256(f"sso-{user_id}-{email}".encode()).hexdigest()
 
-                    await conn.execute(
-                        """
-                        INSERT INTO users (id, username, email, name, team_id, role, api_key_hash, is_active)
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
-                        """,
-                        user_id,
-                        username or user_id,  # Use username if provided, fallback to user_id
-                        email,
-                        name,
-                        team_id,
-                        role,
-                        temp_api_key_hash,
-                        timeout=1.0
-                    )
-                    logger.info(f"Created SSO user: {user_id} (username={username}) → team={team_name}, role={role}")
+                    if existing_user:
+                        # Update existing user (including username in case it changed)
+                        await conn.execute(
+                            """
+                            UPDATE users
+                            SET username = $1,
+                                email = $2,
+                                name = $3,
+                                team_id = $4,
+                                role = $5,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE id = $6
+                            """,
+                            username or user_id,  # Use username if provided, fallback to user_id
+                            email,
+                            name,
+                            team_id,
+                            role,
+                            user_id,
+                            timeout=1.0
+                        )
+                        logger.info(f"Updated SSO user: {user_id} (username={username}) → team={team_name}, role={role}")
+                    else:
+                        # Create new user with temporary API key hash (will be replaced when user generates API key)
+                        import hashlib
+                        temp_api_key_hash = hashlib.sha256(f"sso-{user_id}-{email}".encode()).hexdigest()
 
-                return True
+                        await conn.execute(
+                            """
+                            INSERT INTO users (id, username, email, name, team_id, role, api_key_hash, is_active)
+                            VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
+                            """,
+                            user_id,
+                            username or user_id,  # Use username if provided, fallback to user_id
+                            email,
+                            name,
+                            team_id,
+                            role,
+                            temp_api_key_hash,
+                            timeout=1.0
+                        )
+                        logger.info(f"Created SSO user: {user_id} (username={username}) → team={team_name}, role={role}")
+
+                    return True
 
         except Exception as e:
             logger.error(f"Error auto-provisioning user {user_id}: {e}")

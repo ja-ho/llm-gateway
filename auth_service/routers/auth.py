@@ -72,23 +72,46 @@ async def sso_redirect(
 
         # Store JWT in session data
         user_data["jwt"] = enriched_jwt
+        user_data["team_id"] = db_user.get("team_id")
+        user_data["team_name"] = db_user.get("team_name")
 
         # Create session
         session_id = await session_service.create_session(user_data)
 
         response = RedirectResponse(url="/dashboard", status_code=status.HTTP_303_SEE_OTHER)
-        response.set_cookie(
-            key="session_id",
-            value=session_id,
-            max_age=settings.session_ttl,
-            httponly=True,
-            samesite="lax",
-        )
+
+        # Set cookies based on mode
+        if session_service.stateless_mode:
+            # Stateless mode: Store JWT in cookie
+            response.set_cookie(
+                key="jwt_token",
+                value=enriched_jwt,
+                max_age=expiry_hours * 3600,  # Match JWT expiry
+                httponly=True,
+                samesite="lax",
+                secure=False,  # Set to True in production with HTTPS
+            )
+            logger.info(f"Stateless login: JWT cookie set for user={user_id}")
+        else:
+            # Redis mode: Store session ID in cookie
+            response.set_cookie(
+                key="session_id",
+                value=session_id,
+                max_age=settings.session_ttl,
+                httponly=True,
+                samesite="lax",
+            )
+            logger.info(f"Redis login: Session cookie set for user={user_id}")
+
         return response
 
     # Real SSO: redirect to OIDC authorize endpoint
     if not settings.sso_authorize_url:
         raise HTTPException(status_code=500, detail="SSO not configured")
+
+    # Stateless mode: Skip Redis CSRF token storage
+    if redis is None:
+        raise HTTPException(status_code=500, detail="Real SSO requires Redis for CSRF protection")
 
     state = secrets.token_urlsafe(32)
     # Store state in Redis for CSRF protection
@@ -188,18 +211,37 @@ async def sso_callback(
 
         # Store JWT in session data
         user_data["jwt"] = enriched_jwt
+        user_data["team_id"] = db_user.get("team_id")
+        user_data["team_name"] = db_user.get("team_name")
 
         # Create session
         session_id = await session_service.create_session(user_data)
 
         response = RedirectResponse(url="/dashboard", status_code=status.HTTP_303_SEE_OTHER)
-        response.set_cookie(
-            key="session_id",
-            value=session_id,
-            max_age=settings.session_ttl,
-            httponly=True,
-            samesite="lax",
-        )
+
+        # Set cookies based on mode
+        if session_service.stateless_mode:
+            # Stateless mode: Store JWT in cookie
+            response.set_cookie(
+                key="jwt_token",
+                value=enriched_jwt,
+                max_age=expiry_hours * 3600,  # Match JWT expiry
+                httponly=True,
+                samesite="lax",
+                secure=False,  # Set to True in production with HTTPS
+            )
+            logger.info(f"Stateless callback: JWT cookie set for user={user_id}")
+        else:
+            # Redis mode: Store session ID in cookie
+            response.set_cookie(
+                key="session_id",
+                value=session_id,
+                max_age=settings.session_ttl,
+                httponly=True,
+                samesite="lax",
+            )
+            logger.info(f"Redis callback: Session cookie set for user={user_id}")
+
         return response
 
     except Exception as e:
@@ -222,4 +264,5 @@ async def logout(
 
     response = RedirectResponse(url="/", status_code=status.HTTP_303_SEE_OTHER)
     response.delete_cookie("session_id")
+    response.delete_cookie("jwt_token")  # Also delete JWT cookie (stateless mode)
     return response

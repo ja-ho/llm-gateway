@@ -155,19 +155,43 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             litellm_params = data.get("litellm_params", {})
             proxy_server_request = litellm_params.get("proxy_server_request")
 
+            # Extract client-provided session ID from headers (for coding agents)
+            client_session_id = None
             if proxy_server_request:
                 # Extract from FastAPI Request object
                 headers = getattr(proxy_server_request, "headers", {})
                 data["metadata"]["_user_agent"] = headers.get("user-agent", "unknown")
-                data["metadata"]["_ip_address"] = getattr(proxy_server_request, "client", {}).get("host", "unknown") if hasattr(proxy_server_request, "client") else "unknown"
+
+                # IP extraction with Load Balancer support (X-Forwarded-For, X-Real-IP)
+                # Priority: X-Forwarded-For > X-Real-IP > Direct client IP
+                x_forwarded_for = headers.get("x-forwarded-for", "")
+                if x_forwarded_for:
+                    # X-Forwarded-For can be comma-separated, take first (original client)
+                    ip_address = x_forwarded_for.split(",")[0].strip()
+                else:
+                    ip_address = headers.get("x-real-ip", "")
+                    if not ip_address and hasattr(proxy_server_request, "client"):
+                        ip_address = getattr(proxy_server_request.client, "host", "unknown")
+                    elif not ip_address:
+                        ip_address = "unknown"
+
+                data["metadata"]["_ip_address"] = ip_address
+
+                # Extract client session ID (for 3-ID architecture: context-aware agents)
+                # Priority: X-Session-Id > X-Thread-Id
+                client_session_id = headers.get("x-session-id") or headers.get("x-thread-id")
             else:
                 # Fallback defaults
                 data["metadata"]["_user_agent"] = "unknown"
                 data["metadata"]["_ip_address"] = "unknown"
 
-            # Generate or retrieve session ID
+            # Generate or retrieve session ID with client validation
             client_fingerprint = self._extract_client_fingerprint(data)
-            session_id = await self._get_or_create_session(user_id, client_fingerprint)
+            session_id = await self._get_or_create_session(
+                user_id,
+                client_fingerprint,
+                client_session_id=client_session_id
+            )
             data["metadata"]["_session_id"] = session_id
 
             # Step 2: Rate Limiting - Check daily usage
@@ -368,6 +392,22 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 logger.warning("Missing user_id in success event metadata")
                 return
 
+            # Extract client telemetry headers (for ROI analytics: LOC per dollar)
+            litellm_params = kwargs.get("litellm_params", {})
+            proxy_server_request = litellm_params.get("proxy_server_request")
+
+            if proxy_server_request:
+                headers = getattr(proxy_server_request, "headers", {})
+
+                # Extract Lines of Code (LOC) telemetry
+                loc_added = int(headers.get("x-agent-telemetry-loc-added", 0))
+                loc_deleted = int(headers.get("x-agent-telemetry-loc-deleted", 0))
+
+                if loc_added > 0 or loc_deleted > 0:
+                    metadata["_loc_added"] = loc_added
+                    metadata["_loc_deleted"] = loc_deleted
+                    logger.debug(f"Telemetry captured: LOC added={loc_added}, deleted={loc_deleted}")
+
             # Extract token usage from response
             total_tokens = 0
             prompt_tokens = 0
@@ -408,6 +448,23 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 end_time=end_time,
                 metadata=metadata,
             )
+
+            # Step 4: Emit code modification event if LOC data available
+            loc_added = metadata.get("_loc_added", 0)
+            loc_deleted = metadata.get("_loc_deleted", 0)
+            if loc_added > 0 or loc_deleted > 0:
+                await self._emit_code_modification_event(
+                    user_id=user_id,
+                    session_id=metadata.get("_session_id", "unknown"),
+                    action="code_edited",
+                    lines_added=loc_added,
+                    lines_removed=loc_deleted,
+                    metadata={
+                        "model": kwargs.get("model", ""),
+                        "tokens_used": total_tokens,
+                        "agent_name": metadata.get("_agent_name"),
+                    }
+                )
 
             logger.debug(
                 f"Usage logged: user={user_id}, tokens={total_tokens}, "
@@ -571,18 +628,32 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
         # Cold Start: Need to initialize from PostgreSQL
         logger.debug(f"Cold Start: usage key not found for {user_id} on {date_str}")
 
-        # Distributed lock to prevent race condition
+        # Distributed lock to prevent race condition (with UUID for ownership)
         lock_key = f"lock:{redis_key}"
+        lock_value = str(uuid.uuid4())  # Unique lock identifier
         lock_acquired = await redis_manager.redis.set(
-            lock_key, "1", nx=True, ex=self.cold_start_lock_ttl
+            lock_key, lock_value, nx=True, ex=self.cold_start_lock_ttl
         )
 
         if not lock_acquired:
-            # Another request is already initializing, wait and retry
+            # Another request is already initializing, wait and retry with multiple attempts
             logger.debug(f"Lock not acquired, waiting for initialization: {lock_key}")
-            await asyncio.sleep(0.05)  # 50ms
-            usage_str = await redis_manager.redis.get(redis_key)
-            return int(usage_str) if usage_str else 0
+
+            # Retry loop: wait up to 300ms for cache to be populated
+            max_retries = 6
+            for attempt in range(max_retries):
+                await asyncio.sleep(0.05)  # 50ms per attempt
+                usage_str = await redis_manager.redis.get(redis_key)
+                if usage_str is not None:
+                    logger.debug(f"Lock wait success for {redis_key} after {(attempt+1)*50}ms")
+                    return int(usage_str)
+
+            # Timeout: DB query didn't complete in 300ms, fail-open
+            logger.warning(
+                f"Lock wait timeout for {redis_key} after {max_retries*50}ms. "
+                f"This may indicate DB performance issues. Failing open."
+            )
+            return 0
 
         # We have the lock, query PostgreSQL
         try:
@@ -608,8 +679,19 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             return 0
 
         finally:
-            # Always release lock
-            await redis_manager.redis.delete(lock_key)
+            # Safe lock release (only if we own it)
+            # Lua script ensures we don't delete another process's lock
+            lua_script = """
+            if redis.call("get", KEYS[1]) == ARGV[1] then
+                return redis.call("del", KEYS[1])
+            else
+                return 0
+            end
+            """
+            try:
+                await redis_manager.redis.eval(lua_script, 1, lock_key, lock_value)
+            except Exception as e:
+                logger.error(f"Error releasing lock {lock_key}: {e}")
 
     def _get_next_midnight_with_stagger(self, user_id: str) -> datetime:
         """
@@ -868,6 +950,10 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 # 스케줄이 없으면 기본 정책 반환
                 return policy
 
+            # Decode bytes if needed (Redis can return bytes)
+            if isinstance(schedule_json, bytes):
+                schedule_json = schedule_json.decode('utf-8')
+
             schedule_config = json.loads(schedule_json)
             rules = schedule_config.get("rules", [])
 
@@ -951,6 +1037,9 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 "role": metadata.get("_role"),
                 # Session info (for session analytics)
                 "session_id": metadata.get("_session_id"),
+                # Telemetry info (for ROI analytics: LOC per dollar)
+                "loc_added": metadata.get("_loc_added", 0),
+                "loc_deleted": metadata.get("_loc_deleted", 0),
             },
         }
 
@@ -990,12 +1079,66 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
         fingerprint_data = f"{user_agent}|{ip_address}"
         return hashlib.md5(fingerprint_data.encode()).hexdigest()
 
-    async def _get_or_create_session(self, user_id: str, client_fingerprint: str) -> str:
+    async def _validate_client_session(self, session_id: str, user_id: str) -> bool:
+        """
+        Validate client-provided session ID.
+
+        Security check: Ensure the session belongs to this user_id.
+
+        Returns:
+            True if session is valid and belongs to user_id
+            False otherwise
+        """
+        if not session_id:
+            return False
+
+        # Check session ownership in Redis
+        verify_key = f"session_verify:{session_id}"
+        stored_user = await redis_manager.redis.get(verify_key)
+
+        if stored_user:
+            stored_user_str = stored_user.decode() if isinstance(stored_user, bytes) else stored_user
+            if stored_user_str == user_id:
+                # Valid session, extend TTL
+                await redis_manager.redis.expire(verify_key, 86400)  # 24 hours
+                return True
+
+        return False
+
+    async def _get_or_create_session(
+        self,
+        user_id: str,
+        client_fingerprint: str,
+        client_session_id: Optional[str] = None
+    ) -> str:
         """
         Get existing session ID or create new one.
 
+        Supports client-provided session IDs with security validation.
+
+        Args:
+            user_id: User identifier
+            client_fingerprint: Browser/client fingerprint (IP + User-Agent)
+            client_session_id: Optional session ID provided by client (e.g., X-Session-Id header)
+
+        Returns:
+            Validated session ID
+
         Session stored in Redis with 24-hour expiry.
         """
+        # Priority 1: Client-provided session ID (if valid)
+        if client_session_id:
+            is_valid = await self._validate_client_session(client_session_id, user_id)
+            if is_valid:
+                logger.debug(f"Using client-provided session: {client_session_id}")
+                return client_session_id
+            else:
+                logger.warning(
+                    f"Client session validation failed: session={client_session_id}, user={user_id}. "
+                    f"Creating new session."
+                )
+
+        # Priority 2: Fallback to fingerprint-based session
         session_key = f"session:{user_id}:{client_fingerprint}"
 
         # Try to get existing session
@@ -1004,20 +1147,43 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
         if session_id:
             # Extend session TTL
             await redis_manager.redis.expire(session_key, 86400)  # 24 hours
-            return session_id.decode() if isinstance(session_id, bytes) else session_id
+            session_id_str = session_id.decode() if isinstance(session_id, bytes) else session_id
+
+            # Register session ownership if client provided a new session ID
+            if client_session_id and not is_valid:
+                verify_key = f"session_verify:{client_session_id}"
+                await redis_manager.redis.setex(verify_key, 86400, user_id)
+                logger.info(f"Registered client session: {client_session_id} → user {user_id}")
+                return client_session_id
+
+            return session_id_str
 
         # Create new session
-        session_id = self._generate_session_id(user_id, client_fingerprint)
+        # Use client-provided ID if available, otherwise generate
+        if client_session_id:
+            session_id = client_session_id
+        else:
+            session_id = self._generate_session_id(user_id, client_fingerprint)
+
+        # Store session with both keys
         await redis_manager.redis.setex(session_key, 86400, session_id)
+
+        # Store ownership verification
+        verify_key = f"session_verify:{session_id}"
+        await redis_manager.redis.setex(verify_key, 86400, user_id)
 
         # Emit session_start event
         await self._emit_session_event(
             session_id=session_id,
             user_id=user_id,
             action="session_start",
-            metadata={"client_fingerprint": client_fingerprint}
+            metadata={
+                "client_fingerprint": client_fingerprint,
+                "client_provided": bool(client_session_id)
+            }
         )
 
+        logger.info(f"New session created: {session_id} (client_provided={bool(client_session_id)})")
         return session_id
 
     async def _emit_session_event(

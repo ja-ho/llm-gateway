@@ -4,7 +4,28 @@
 [![CD](https://github.com/hooni/llm-gateway/actions/workflows/cd.yml/badge.svg)](https://github.com/hooni/llm-gateway/actions/workflows/cd.yml)
 [![Security](https://github.com/hooni/llm-gateway/actions/workflows/security.yml/badge.svg)](https://github.com/hooni/llm-gateway/actions/workflows/security.yml)
 
-**10,000명 동시 사용자 지원** - JWT + Device Flow 인증, 토큰 사용량 제어, RPM 스로틀링을 갖춘 프로덕션 환경용 LLM 게이트웨이입니다. Kafka + ClickHouse를 활용한 비동기 로깅 파이프라인을 지원합니다. 코딩 에이전트 클라이언트(Roo Code, Cline, Claude Code, Continue)에 최적화되어 있습니다.
+**10,000명 동시 사용자 지원** - JWT + SSO 인증, 토큰 사용량 제어, RPM 스로틀링을 갖춘 프로덕션 환경용 LLM 게이트웨이입니다. Kafka + ClickHouse를 활용한 비동기 로깅 파이프라인을 지원합니다. 코딩 에이전트 클라이언트(Roo Code, Cline, Claude Code, Continue)에 최적화되어 있습니다.
+
+## 🆕 최근 개선 사항 (2026-04)
+
+### Phase 1: Custom Callback 보안 및 안정성 (commit db22305)
+- ✅ **Thundering Herd 버그 수정** (P0): Burst 요청 시 레이트 리밋 우회 방지
+- ✅ **클라이언트 세션 ID 지원**: 코딩 에이전트가 Context-aware 세션 제공 가능
+- ✅ **Telemetry 수집**: LOC(Lines of Code) 추적으로 ROI 분석 가능
+- ✅ **Load Balancer IP 추출**: ALB/ELB 환경에서 정확한 클라이언트 IP 로깅
+- ✅ **Redis Bytes 디코딩 안정화**: 타입 안정성 개선
+
+### Phase 2: Redis Manager 프로덕션 버그 (commit 5c2aed8)
+- ✅ **Staggered Expiration TTL 보호**: increment_usage가 TTL 덮어쓰기 방지
+- ✅ **함수 시그니처 정합성**: date_str 파라미터 추가로 호출 에러 방지
+- ✅ **Lock Ownership 보안**: UUID 기반 Lua script로 잘못된 Lock 해제 방지
+
+### Phase 3: Database Manager 데이터 무결성 (commit e4df9ea)
+- ✅ **23:59:59 시간 경계 버그**: timedelta(days=1) 사용으로 마지막 1초 데이터 손실 방지
+- ✅ **SSO Race Condition**: auto_provision_user 트랜잭션 래핑으로 중복 팀 생성 방지
+- ✅ **Team 삭제 원자성**: delete_team 트랜잭션으로 orphan 사용자 방지
+
+자세한 내용: [CHANGELOG_2026_04.md](docs/CHANGELOG_2026_04.md) | [인증 아키텍처](docs/AUTHENTICATION_ARCHITECTURE.md#최신-개선-사항-2026-04)
 
 ## 🚀 빠른 시작
 

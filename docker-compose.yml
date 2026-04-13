@@ -119,7 +119,7 @@ services:
       - ENVIRONMENT=${ENVIRONMENT:-dev}
       - SSO_MOCK=${SSO_MOCK:-true}
 
-      # Redis
+      # Redis (OPTIONAL - runs in stateless JWT mode if unavailable)
       - REDIS_URL=redis://redis:6379
 
       # PostgreSQL
@@ -162,9 +162,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
-      # litellm dependency removed - using retry logic in code instead
+      # Redis removed - optional dependency, runs in stateless mode if unavailable
     healthcheck:
       test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health', timeout=3.0)"]
       interval: 30s

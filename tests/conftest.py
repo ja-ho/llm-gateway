@@ -23,13 +23,8 @@ sys.path.insert(0, str(project_root))
 # Session-level fixtures
 # ============================================================================
 
-@pytest.fixture(scope="session")
-def event_loop():
-    """Create event loop for async tests."""
-    loop = asyncio.get_event_loop_policy().new_event_loop()
-    yield loop
-    loop.close()
-
+# NOTE: event_loop fixture removed - pytest-asyncio handles it automatically
+# with asyncio_mode = auto in pytest.ini (Python 3.13 compatible)
 
 @pytest.fixture(scope="session")
 def project_root_path() -> Path:

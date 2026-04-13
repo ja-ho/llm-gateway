@@ -24,7 +24,6 @@ from auth_service.routers import (
     dashboard_router,
     keys_router,
     admin_router,
-    device_flow_router,
     jwks_router,
 )
 from auth_service.config import settings
@@ -58,7 +57,6 @@ app.include_router(dashboard_router)   # Root routes (/, /dashboard, /health)
 app.include_router(auth_router)        # /auth/* routes
 app.include_router(keys_router)        # /keys/* routes
 app.include_router(admin_router)       # /admin/* routes
-app.include_router(device_flow_router) # /device/* routes (OAuth 2.0 Device Flow)
 
 # Startup event
 @app.on_event("startup")

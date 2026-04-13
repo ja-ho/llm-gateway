@@ -39,6 +39,18 @@ class RedisClient:
 
 
 # Singleton getter
-async def get_redis() -> aioredis.Redis:
-    """Get Redis instance (FastAPI dependency)"""
-    return await RedisClient.get_instance()
+async def get_redis() -> Optional[aioredis.Redis]:
+    """
+    Get Redis instance (FastAPI dependency)
+
+    Returns:
+        Redis instance or None if connection fails
+
+    Note: Redis is optional. If connection fails, auth service will
+    run in stateless mode (JWT cookies instead of Redis sessions).
+    """
+    try:
+        return await RedisClient.get_instance()
+    except Exception as e:
+        logger.warning(f"Redis connection failed: {e}. Running in stateless mode.")
+        return None
