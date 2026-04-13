@@ -104,11 +104,11 @@ transforms:
     route:
       llm_usage: '.event_type == "llm_usage"'
       session_event: '.event_type == "session_event"'
-      api_request: '.event_type == "api_request"'
-      tool_permission: '.event_type == "tool_permission"'
-      tool_execution: '.event_type == "tool_execution"'
-      code_modification: '.event_type == "code_modification"'
-      git_activity: '.event_type == "git_activity"'
+      # api_request: '.event_type == "api_request"'
+      # tool_permission: '.event_type == "tool_permission"'
+      # tool_execution: '.event_type == "tool_execution"'
+      # code_modification: '.event_type == "code_modification"'
+      # git_activity: '.event_type == "git_activity"'
       audit_events: '.event_type == "tool_permission" || .event_type == "tool_execution" || .event_type == "api_request"'
       code_activity: '.event_type == "code_modification" || .event_type == "git_activity"'
 
@@ -245,7 +245,7 @@ sinks:
       codec: json
     compression: gzip
 
-  # Optional: S3 for long-term archival (disabled)
+  # Optional: S3 for long-term archival
   # s3_archive:
   #   type: aws_s3
   #   inputs:
@@ -259,15 +259,6 @@ sinks:
   #   batch:
   #     max_bytes: 104857600  # 100MB per S3 object
   #     timeout_secs: 300     # Or every 5 minutes
-
-  # Unmatched events (events not matching any route)
-  unmatched_events:
-    type: file
-    inputs:
-      - route_by_event_type._unmatched
-    path: /var/log/vector/unmatched-events-%Y-%m-%d.log
-    encoding:
-      codec: json
 
   # Prometheus metrics exporter
   prometheus_metrics:
