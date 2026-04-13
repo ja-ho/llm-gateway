@@ -582,10 +582,11 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
         # Cold Start: Need to initialize from PostgreSQL
         logger.debug(f"Cold Start: usage key not found for {user_id} on {date_str}")
 
-        # Distributed lock to prevent race condition
+        # Distributed lock to prevent race condition (with UUID for ownership)
         lock_key = f"lock:{redis_key}"
+        lock_value = str(uuid.uuid4())  # Unique lock identifier
         lock_acquired = await redis_manager.redis.set(
-            lock_key, "1", nx=True, ex=self.cold_start_lock_ttl
+            lock_key, lock_value, nx=True, ex=self.cold_start_lock_ttl
         )
 
         if not lock_acquired:
@@ -632,8 +633,19 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             return 0
 
         finally:
-            # Always release lock
-            await redis_manager.redis.delete(lock_key)
+            # Safe lock release (only if we own it)
+            # Lua script ensures we don't delete another process's lock
+            lua_script = """
+            if redis.call("get", KEYS[1]) == ARGV[1] then
+                return redis.call("del", KEYS[1])
+            else
+                return 0
+            end
+            """
+            try:
+                await redis_manager.redis.eval(lua_script, 1, lock_key, lock_value)
+            except Exception as e:
+                logger.error(f"Error releasing lock {lock_key}: {e}")
 
     def _get_next_midnight_with_stagger(self, user_id: str) -> datetime:
         """

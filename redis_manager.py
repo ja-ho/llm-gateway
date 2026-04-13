@@ -206,30 +206,67 @@ class EnterpriseRedisManager:
             return False
 
     # ========================================================================
-    # Distributed Lock for Cold Start
+    # Distributed Lock for Cold Start (FIXED: Lock ownership validation)
     # ========================================================================
 
-    async def acquire_lock(self, lock_key: str, ttl_seconds: int = 5) -> bool:
+    async def acquire_lock(self, lock_key: str, lock_value: str, ttl_seconds: int = 5) -> bool:
         """
-        Acquire distributed lock using SETNX.
+        Acquire distributed lock with ownership tracking (FIXED).
+
+        CRITICAL FIX: Now requires lock_value (UUID) for ownership validation.
 
         Args:
             lock_key: Lock key name
+            lock_value: Unique value (UUID) to identify lock owner
             ttl_seconds: Lock TTL (auto-release after timeout)
 
         Returns:
             True if lock acquired, False if already locked
+
+        Usage:
+            lock_value = str(uuid.uuid4())
+            if await redis_manager.acquire_lock("lock:key", lock_value, 5):
+                try:
+                    # Critical section
+                    ...
+                finally:
+                    await redis_manager.release_lock("lock:key", lock_value)
         """
         try:
-            return await self.set(lock_key, "1", ex=ttl_seconds, nx=True)
+            return await self.set(lock_key, lock_value, ex=ttl_seconds, nx=True)
         except Exception as e:
             logger.error(f"Error acquiring lock {lock_key}: {e}")
             return False
 
-    async def release_lock(self, lock_key: str):
-        """Release distributed lock."""
+    async def release_lock(self, lock_key: str, lock_value: str):
+        """
+        Safe lock release with ownership validation (FIXED).
+
+        CRITICAL FIX: Uses Lua script to ensure only the lock owner can release.
+
+        This prevents the scenario where:
+        1. Process A acquires lock (TTL: 5s)
+        2. Process A is slow (DB delay)
+        3. Lock expires at 5s
+        4. Process B acquires lock
+        5. Process A finishes and calls release_lock
+        6. Without validation: Process A would delete Process B's lock!
+        7. With validation: Process A's release is ignored (not the owner)
+
+        Args:
+            lock_key: Lock key name
+            lock_value: UUID that was used to acquire the lock
+        """
+        # Lua script: Only delete if value matches (atomic operation)
+        lua_script = """
+        if redis.call("get", KEYS[1]) == ARGV[1] then
+            return redis.call("del", KEYS[1])
+        else
+            return 0
+        end
+        """
         try:
-            await self.delete(lock_key)
+            await self.redis.eval(lua_script, 1, lock_key, lock_value)
         except Exception as e:
             logger.error(f"Error releasing lock {lock_key}: {e}")
 
@@ -386,28 +423,41 @@ class EnterpriseRedisManager:
         value = await self.get(key)
         return int(value) if value else 0
 
-    async def increment_usage(self, scope: str, identifier: str, tokens: int):
+    async def increment_usage(self, scope: str, identifier: str, tokens: int, date_str: str = None):
         """
-        Legacy method: Increment token usage counter.
+        Ultra-fast token increment (fixed: signature + TTL overwrite bug).
 
-        DEPRECATED: Use direct incrby() for better performance.
+        CRITICAL FIX:
+        - Added date_str parameter (was causing TypeError)
+        - Removed TTL overwrite (preserves staggered expiration set by Cold Start)
+
+        Args:
+            scope: "daily" or "monthly" (currently unused, kept for compatibility)
+            identifier: user_id
+            tokens: token count to increment
+            date_str: Optional date string (YYYYMMDD), defaults to today
+
+        Performance: Pure INCRBY only (no TTL writes)
+        TTL is managed by custom_callback.py's Cold Start logic with staggered expiration.
         """
-        today = datetime.now(timezone.utc).strftime("%Y%m%d")
-        month = datetime.now(timezone.utc).strftime("%Y%m")
+        if not identifier:
+            identifier = "global"
 
-        if identifier:
-            daily_key = f"usage:daily:{identifier}:{today}"
-            monthly_key = f"usage:monthly:{identifier}:{month}"
-        else:
-            daily_key = f"usage:daily:global:{today}"
-            monthly_key = f"usage:monthly:global:{month}"
+        today = date_str or datetime.now(timezone.utc).strftime("%Y%m%d")
+        month = today[:6]  # "202604"
 
-        async with self.pipeline(transaction=True) as pipe:
-            pipe.incrby(daily_key, tokens)
-            pipe.expire(daily_key, 86400 * 2)  # 2 days
-            pipe.incrby(monthly_key, tokens)
-            pipe.expire(monthly_key, 86400 * 40)  # 40 days
-            await pipe.execute()
+        daily_key = f"usage:daily:{identifier}:{today}"
+        monthly_key = f"usage:monthly:{identifier}:{month}"
+
+        # INCRBY only (no TTL overwrite!)
+        # TTL is set once during Cold Start with staggered expiration
+        try:
+            async with self.pipeline(transaction=True) as pipe:
+                pipe.incrby(daily_key, tokens)
+                pipe.incrby(monthly_key, tokens)
+                await pipe.execute()
+        except Exception as e:
+            logger.error(f"Error incrementing usage for {identifier}: {e}")
 
 
 # Global singleton instance

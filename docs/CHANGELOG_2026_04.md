@@ -268,5 +268,249 @@ No breaking changes. All improvements are backward compatible:
 
 ---
 
+---
+
+## Redis Manager Critical Fixes (800 TPS Production Readiness)
+
+### Critical Bug Fixes
+
+#### 6. Staggered Expiration TTL Overwrite (P0 - CRITICAL) ✅
+
+**File:** `redis_manager.py` (lines 389-410)
+
+**Problem:**
+- `increment_usage()` overwrites TTL to 2 days on EVERY API call
+- Completely negates the carefully designed staggered expiration
+- Token counters never expire at midnight → infinite accumulation
+- Active users never get daily reset
+
+**Scenario:**
+```
+Day 1, 23:59: User has 900k tokens (limit: 1M)
+Day 2, 00:00: Should reset to 0, but...
+Day 2, 00:01: User calls API → TTL reset to 2 days → counter still 900k
+Day 2, 10:00: User hits 1M limit
+Day 3, 00:00: Still no reset (TTL keeps extending)
+Result: User blocked for 2+ days instead of daily reset
+```
+
+**Fix:**
+```python
+# Before (Bug)
+async with self.pipeline(transaction=True) as pipe:
+    pipe.incrby(daily_key, tokens)
+    pipe.expire(daily_key, 86400 * 2)  # ⚠️ Overwrites staggered TTL!
+    await pipe.execute()
+
+# After (Fixed)
+async with self.pipeline(transaction=True) as pipe:
+    pipe.incrby(daily_key, tokens)
+    # No TTL write! Preserves Cold Start's staggered expiration
+    await pipe.execute()
+```
+
+**Impact:**
+- ✅ Staggered expiration works as designed
+- ✅ Daily counters reset at midnight + offset
+- ✅ No thundering herd at midnight
+- ✅ Users get daily quota reset
+
+---
+
+#### 7. Parameter Signature Mismatch (P0 - RUNTIME ERROR) ✅
+
+**File:** `redis_manager.py` (line 389) vs `custom_callback.py` (line 387)
+
+**Problem:**
+```python
+# Caller (custom_callback.py:387)
+await redis_manager.increment_usage("daily", user_id, total_tokens, today)
+# 4 arguments
+
+# Callee (redis_manager.py:389)
+async def increment_usage(self, scope: str, identifier: str, tokens: int):
+# Only accepts 3 arguments!
+```
+
+**Error:**
+```
+TypeError: increment_usage() takes 4 positional arguments but 5 were given
+```
+
+**Impact:**
+- 🔥 First API call succeeds
+- 🔥 async_log_success_event tries to log
+- 🔥 TypeError crashes data plane
+- 🔥 No usage tracking, no logs, silent failure
+
+**Fix:**
+```python
+async def increment_usage(
+    self,
+    scope: str,
+    identifier: str,
+    tokens: int,
+    date_str: str = None  # ✅ Added missing parameter
+):
+```
+
+---
+
+#### 8. Distributed Lock Ownership Vulnerability (P0 - SECURITY) ✅
+
+**File:** `redis_manager.py` (lines 212-234), `custom_callback.py` (lines 587-636)
+
+**Problem:**
+- Lock acquired with fixed value `"1"`
+- Release uses blind `DELETE` without ownership check
+- Process can delete another process's lock
+
+**Attack Scenario:**
+```
+0ms:    Process A acquires lock (value="1", TTL=5s)
+3000ms: Process A slow (DB latency)
+5000ms: Lock expires, deleted by Redis
+5001ms: Process B acquires lock (value="1", TTL=5s)
+5500ms: Process A finishes, calls release_lock()
+        → Deletes Process B's lock! (no ownership check)
+5501ms: Process C, D, E all acquire lock → Thundering Herd
+```
+
+**Fix:**
+```python
+# Before (Vulnerable)
+async def acquire_lock(self, lock_key: str, ttl_seconds: int = 5):
+    return await self.set(lock_key, "1", ex=ttl_seconds, nx=True)  # Fixed value!
+
+async def release_lock(self, lock_key: str):
+    await self.delete(lock_key)  # Blind delete!
+
+# After (Secure)
+async def acquire_lock(self, lock_key: str, lock_value: str, ttl_seconds: int = 5):
+    return await self.set(lock_key, lock_value, ex=ttl_seconds, nx=True)  # UUID
+
+async def release_lock(self, lock_key: str, lock_value: str):
+    # Lua script: Only delete if value matches (atomic)
+    lua_script = """
+    if redis.call("get", KEYS[1]) == ARGV[1] then
+        return redis.call("del", KEYS[1])
+    else
+        return 0
+    end
+    """
+    await self.redis.eval(lua_script, 1, lock_key, lock_value)
+```
+
+**Usage:**
+```python
+lock_value = str(uuid.uuid4())  # Unique per process
+if await redis_manager.redis.set(lock_key, lock_value, nx=True, ex=5):
+    try:
+        # Critical section
+        ...
+    finally:
+        # Safe release (Lua validates ownership)
+        await redis_manager.redis.eval(lua_script, 1, lock_key, lock_value)
+```
+
+**Impact:**
+- ✅ Lock ownership validation
+- ✅ Prevents lock hijacking
+- ✅ Race condition eliminated
+- ✅ Production-safe distributed locking
+
+---
+
+## Summary (Updated)
+
+| Priority | Fix/Feature | Type | File | Risk |
+|----------|------------|------|------|------|
+| **P0** | Thundering Herd Bypass | Security | custom_callback.py | High |
+| **P0** | Staggered TTL Overwrite | Critical Bug | redis_manager.py | High |
+| **P0** | Parameter Mismatch | Runtime Error | redis_manager.py | High |
+| **P0** | Lock Ownership | Security | redis_manager.py | High |
+| P1 | Load Balancer IP | Security | custom_callback.py | Low |
+| P1 | Client Session ID | Feature | custom_callback.py | Low |
+| P1 | Telemetry Collection | Feature | custom_callback.py | Low |
+| P2 | Redis Bytes Decode | Reliability | custom_callback.py | Low |
+
+**Total:** 8 improvements, 4 critical (P0)
+
+**Files Changed:**
+- `custom_callback.py`: ~180 lines
+- `redis_manager.py`: ~40 lines
+- Total: ~220 lines
+
+---
+
+## Testing Recommendations (Updated)
+
+### 6. Staggered Expiration Validation
+```bash
+# Set token counter
+redis-cli SET "usage:daily:user123:20260413" 500000
+
+# Check initial TTL
+redis-cli TTL "usage:daily:user123:20260413"
+# Should show ~86400 (1 day + stagger)
+
+# Simulate API call (increment)
+curl -X POST http://localhost:4001/chat/completions \
+  -H "Authorization: Bearer ${API_KEY}" \
+  -d '{"model": "claude-3-5-sonnet", "messages": [...]}'
+
+# Check TTL after increment
+redis-cli TTL "usage:daily:user123:20260413"
+# Should remain ~86400 (NOT reset to 172800!)
+```
+
+### 7. Parameter Signature Test
+```bash
+# Should complete without TypeError
+curl -X POST http://localhost:4001/chat/completions \
+  -H "Authorization: Bearer ${API_KEY}" \
+  -d '{"model": "claude-3-5-sonnet", "messages": [{"role": "user", "content": "test"}]}'
+
+# Check logs for successful increment
+docker logs llm-gateway-litellm-test 2>&1 | grep "increment_usage"
+```
+
+### 8. Lock Ownership Test
+```python
+import asyncio
+import uuid
+from redis_manager import redis_manager
+
+async def test_lock_ownership():
+    # Process A acquires lock
+    lock_value_a = str(uuid.uuid4())
+    acquired = await redis_manager.redis.set("test:lock", lock_value_a, nx=True, ex=10)
+    assert acquired
+
+    # Process B tries to release A's lock (should fail silently)
+    lock_value_b = str(uuid.uuid4())
+    lua = """
+    if redis.call("get", KEYS[1]) == ARGV[1] then
+        return redis.call("del", KEYS[1])
+    else
+        return 0
+    end
+    """
+    result = await redis_manager.redis.eval(lua, 1, "test:lock", lock_value_b)
+    assert result == 0  # Lock not deleted (ownership check passed)
+
+    # Lock still exists
+    exists = await redis_manager.redis.exists("test:lock")
+    assert exists
+
+    # Process A releases its own lock (should succeed)
+    result = await redis_manager.redis.eval(lua, 1, "test:lock", lock_value_a)
+    assert result == 1  # Lock deleted
+
+    print("✅ Lock ownership validation works correctly")
+```
+
+---
+
 **Date:** 2026-04-13
-**Version:** v2.1 (Custom Callback Enhancements)
+**Version:** v2.2 (Custom Callback + Redis Manager Critical Fixes)
