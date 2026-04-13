@@ -75,8 +75,8 @@ transforms:
 
       # Flatten nested metadata fields to top-level columns
       if is_object(.metadata) {
-        .team_id = get(.metadata, ["team_id"]) ?? ""
-        .team_name = get(.metadata, ["team_name"]) ?? ""
+        .group_id = get(.metadata, ["group_id"]) ?? ""
+        .group_name = get(.metadata, ["group_name"]) ?? ""
         .role = get(.metadata, ["role"]) ?? ""
         .agent_id = get(.metadata, ["agent_id"]) ?? ""
         .agent_name = get(.metadata, ["agent_name"]) ?? ""

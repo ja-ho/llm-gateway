@@ -127,14 +127,14 @@ class EnterpriseDatabaseManager:
 
         Policy Resolution Priority:
         1. Agent's policy (if user belongs to an agent)
-        2. Team's policy (if user belongs to a team)
+        2. Group's policy (if user belongs to a group)
         3. User's individual policy (if assigned)
         4. Default policy (unlimited)
 
         This is called during Cold Start to populate Redis cache.
 
         Returns:
-            Policy dict with daily_token_limit, over_limit_action, fallback_model, agent_id, team_id, role
+            Policy dict with daily_token_limit, over_limit_action, fallback_model, agent_id, group_id, role
         """
         try:
             async with self.pool.acquire() as conn:
@@ -148,14 +148,14 @@ class EnterpriseDatabaseManager:
                         u.agent_id,
                         a.agent_name,
                         a.agent_type,
-                        u.team_id,
-                        t.team_name,
+                        u.group_id,
+                        t.group_name,
                         t.allowed_models,
                         t.allowed_routes,
                         u.role
                     FROM users u
                     LEFT JOIN agents a ON u.agent_id = a.id
-                    LEFT JOIN teams t ON u.team_id = t.id
+                    LEFT JOIN groups t ON u.group_id = t.id
                     LEFT JOIN usage_policies agent_p ON a.policy_id = agent_p.id
                     LEFT JOIN usage_policies team_p ON t.policy_id = team_p.id
                     LEFT JOIN usage_policies user_p ON u.policy_id = user_p.id
@@ -177,8 +177,8 @@ class EnterpriseDatabaseManager:
                     "agent_id": None,
                     "agent_name": None,
                     "agent_type": None,
-                    "team_id": None,
-                    "team_name": None,
+                    "group_id": None,
+                    "group_name": None,
                     "allowed_models": [],
                     "allowed_routes": [],
                     "role": "user",
@@ -200,7 +200,7 @@ class EnterpriseDatabaseManager:
         Returns:
             {
                 "user_id": UUID,
-                "team_id": UUID,
+                "group_id": UUID,
                 "agent_id": UUID,  # NEW: Agent this user belongs to
                 "user_policy_id": int,
                 "is_active": bool
@@ -212,7 +212,7 @@ class EnterpriseDatabaseManager:
                     """
                     SELECT
                         u.id as user_id,
-                        u.team_id,
+                        u.group_id,
                         u.agent_id,
                         u.policy_id as user_policy_id,
                         u.is_active
@@ -250,7 +250,7 @@ class EnterpriseDatabaseManager:
                     SELECT
                         u.id as user_id,
                         u.api_key_hash,
-                        u.team_id,
+                        u.group_id,
                         u.policy_id
                     FROM users u
                     WHERE u.is_active = TRUE
@@ -515,17 +515,19 @@ class EnterpriseDatabaseManager:
             return False
 
     # ========================================================================
-    # Team Management (Team-based Token and Permission Control)
+    # Group Management (Group-based Token and Permission Control - Hierarchical)
     # ========================================================================
 
-    async def get_team_by_id(self, team_id: str) -> Optional[Dict[str, Any]]:
+    async def get_group_by_id(self, group_id: str) -> Optional[Dict[str, Any]]:
         """
-        Get team information by ID.
+        Get group information by ID.
 
         Returns:
             {
-                "team_id": UUID,
-                "team_name": str,
+                "group_id": UUID,
+                "group_name": str,
+                "parent_group_id": UUID,
+                "depth_level": int,
                 "description": str,
                 "policy_id": int,
                 "allowed_models": list,
@@ -538,39 +540,41 @@ class EnterpriseDatabaseManager:
                 row = await conn.fetchrow(
                     """
                     SELECT
-                        id as team_id,
-                        team_name,
+                        id as group_id,
+                        group_name,
+                        parent_group_id,
+                        depth_level,
                         description,
                         policy_id,
                         allowed_models,
                         allowed_routes,
                         is_active
-                    FROM teams
+                    FROM groups
                     WHERE id = $1
                     """,
-                    team_id,
+                    group_id,
                     # timeout inherited from pool command_timeout
                 )
                 return dict(row) if row else None
 
         except Exception as e:
-            logger.error(f"Error fetching team {team_id}: {e}")
+            logger.error(f"Error fetching group {group_id}: {e}")
             return None
 
-    async def get_all_teams(self) -> List[Dict[str, Any]]:
+    async def get_all_groups(self) -> List[Dict[str, Any]]:
         """
-        Fetch all teams for admin panel.
+        Fetch all groups for admin panel.
 
         Returns:
-            List of team dicts with policy and member count
+            List of group dicts with policy and member count
         """
         try:
             async with self.pool.acquire() as conn:
                 rows = await conn.fetch(
                     """
                     SELECT
-                        t.id as team_id,
-                        t.team_name,
+                        t.id as group_id,
+                        t.group_name,
                         t.description,
                         t.is_active,
                         t.allowed_models,
@@ -581,40 +585,40 @@ class EnterpriseDatabaseManager:
                         p.over_limit_action,
                         p.fallback_model,
                         COUNT(DISTINCT u.id) as member_count
-                    FROM teams t
+                    FROM groups t
                     LEFT JOIN usage_policies p ON t.policy_id = p.id
-                    LEFT JOIN users u ON u.team_id = t.id
-                    GROUP BY t.id, t.team_name, t.description, t.is_active, t.allowed_models, t.allowed_routes,
+                    LEFT JOIN users u ON u.group_id = t.id
+                    GROUP BY t.id, t.group_name, t.description, t.is_active, t.allowed_models, t.allowed_routes,
                              p.policy_name, p.daily_token_limit, p.monthly_token_limit, p.over_limit_action, p.fallback_model
-                    ORDER BY t.team_name
+                    ORDER BY t.group_name
                     """
                 )
                 return [dict(row) for row in rows]
 
         except Exception as e:
-            logger.error(f"Error fetching all teams: {e}")
+            logger.error(f"Error fetching all groups: {e}")
             return []
 
-    async def create_team(
+    async def create_group(
         self,
-        team_name: str,
+        group_name: str,
         description: str,
         policy_id: Optional[int] = None,
         allowed_models: Optional[List[str]] = None,
         allowed_routes: Optional[List[str]] = None
     ) -> Optional[str]:
         """
-        Create a new team.
+        Create a new group.
 
         Args:
-            team_name: Unique team name
-            description: Team description
+            group_name: Unique group name
+            description: Group description
             policy_id: ID of usage policy (optional)
             allowed_models: List of allowed model names (empty = all allowed)
             allowed_routes: List of allowed API routes (empty = all allowed)
 
         Returns:
-            team_id (UUID as string) if created successfully
+            group_id (UUID as string) if created successfully
         """
         try:
             import json
@@ -622,39 +626,39 @@ class EnterpriseDatabaseManager:
             allowed_routes_json = json.dumps(allowed_routes or [])
 
             async with self.pool.acquire() as conn:
-                team_id = await conn.fetchval(
+                group_id = await conn.fetchval(
                     """
-                    INSERT INTO teams (team_name, description, policy_id, allowed_models, allowed_routes)
+                    INSERT INTO groups (group_name, description, policy_id, allowed_models, allowed_routes)
                     VALUES ($1, $2, $3, $4::jsonb, $5::jsonb)
                     RETURNING id
                     """,
-                    team_name,
+                    group_name,
                     description,
                     policy_id,
                     allowed_models_json,
                     allowed_routes_json,
                     timeout=1.0
                 )
-                logger.info(f"Created team: {team_name} (id={team_id})")
-                return str(team_id)
+                logger.info(f"Created group: {group_name} (id={group_id})")
+                return str(group_id)
 
         except Exception as e:
-            logger.error(f"Error creating team {team_name}: {e}")
+            logger.error(f"Error creating group {group_name}: {e}")
             return None
 
-    async def update_team(
+    async def update_group(
         self,
-        team_id: str,
+        group_id: str,
         description: Optional[str] = None,
         policy_id: Optional[int] = None,
         allowed_models: Optional[List[str]] = None,
         allowed_routes: Optional[List[str]] = None
     ) -> bool:
         """
-        Update team information.
+        Update group information.
 
         Args:
-            team_id: Team UUID
+            group_id: Group UUID
             description: New description (optional)
             policy_id: New policy ID (optional)
             allowed_models: New allowed models list (optional)
@@ -692,14 +696,14 @@ class EnterpriseDatabaseManager:
                 param_idx += 1
 
             if not updates:
-                logger.warning(f"No updates provided for team {team_id}")
+                logger.warning(f"No updates provided for group {group_id}")
                 return False
 
             updates.append(f"updated_at = CURRENT_TIMESTAMP")
-            params.append(team_id)
+            params.append(group_id)
 
             query = f"""
-                UPDATE teams
+                UPDATE groups
                 SET {', '.join(updates)}
                 WHERE id = ${param_idx}
             """
@@ -710,24 +714,24 @@ class EnterpriseDatabaseManager:
                 rows_affected = int(result.split()[-1]) if result else 0
 
                 if rows_affected > 0:
-                    logger.info(f"Updated team {team_id}")
+                    logger.info(f"Updated group {group_id}")
                     return True
                 else:
-                    logger.warning(f"Team {team_id} not found")
+                    logger.warning(f"Group {group_id} not found")
                     return False
 
         except Exception as e:
-            logger.error(f"Error updating team {team_id}: {e}")
+            logger.error(f"Error updating group {group_id}: {e}")
             return False
 
-    async def delete_team(self, team_id: str) -> bool:
+    async def delete_group(self, group_id: str) -> bool:
         """
-        Delete team.
+        Delete group.
 
-        Note: This will set team_id to NULL for all users in the team.
+        Note: This will set group_id to NULL for all users in the group.
 
         Args:
-            team_id: Team UUID to delete
+            group_id: Group UUID to delete
 
         Returns:
             True if deleted successfully
@@ -735,49 +739,49 @@ class EnterpriseDatabaseManager:
         try:
             async with self.pool.acquire() as conn:
                 # CRITICAL FIX: Wrap in transaction for atomicity
-                # Without this, if DELETE fails, users are left teamless but team still exists
+                # Without this, if DELETE fails, users are left teamless but group still exists
                 async with conn.transaction():
-                    # First, remove team_id from all users
+                    # First, remove group_id from all users
                     await conn.execute(
                         """
                         UPDATE users
-                        SET team_id = NULL
-                        WHERE team_id = $1
+                        SET group_id = NULL
+                        WHERE group_id = $1
                         """,
-                        team_id,
+                        group_id,
                         timeout=1.0
                     )
 
-                    # Then delete the team
+                    # Then delete the group
                     result = await conn.execute(
                         """
-                        DELETE FROM teams
+                        DELETE FROM groups
                         WHERE id = $1
                         """,
-                        team_id,
+                        group_id,
                         timeout=1.0
                     )
 
                     rows_affected = int(result.split()[-1]) if result else 0
 
                     if rows_affected > 0:
-                        logger.info(f"Deleted team {team_id}")
+                        logger.info(f"Deleted group {group_id}")
                         return True
                     else:
-                        logger.warning(f"Team {team_id} not found")
+                        logger.warning(f"Group {group_id} not found")
                         return False
 
         except Exception as e:
-            logger.error(f"Error deleting team {team_id}: {e}")
+            logger.error(f"Error deleting group {group_id}: {e}")
             return False
 
-    async def add_user_to_team(self, user_id: str, team_id: str, role: str = "user") -> bool:
+    async def add_user_to_group(self, user_id: str, group_id: str, role: str = "user") -> bool:
         """
-        Add user to a team with specified role.
+        Add user to a group with specified role.
 
         Args:
             user_id: User UUID
-            team_id: Team UUID
+            group_id: Group UUID
             role: User role in the system ('user', 'team_admin', 'sys_admin')
 
         Returns:
@@ -788,12 +792,12 @@ class EnterpriseDatabaseManager:
                 result = await conn.execute(
                     """
                     UPDATE users
-                    SET team_id = $1,
+                    SET group_id = $1,
                         role = $2,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE id = $3
                     """,
-                    team_id,
+                    group_id,
                     role,
                     user_id,
                     timeout=1.0
@@ -802,19 +806,19 @@ class EnterpriseDatabaseManager:
                 rows_affected = int(result.split()[-1]) if result else 0
 
                 if rows_affected > 0:
-                    logger.info(f"Added user {user_id} to team {team_id} with role {role}")
+                    logger.info(f"Added user {user_id} to group {group_id} with role {role}")
                     return True
                 else:
                     logger.warning(f"User {user_id} not found")
                     return False
 
         except Exception as e:
-            logger.error(f"Error adding user {user_id} to team {team_id}: {e}")
+            logger.error(f"Error adding user {user_id} to group {group_id}: {e}")
             return False
 
-    async def remove_user_from_team(self, user_id: str) -> bool:
+    async def remove_user_from_group(self, user_id: str) -> bool:
         """
-        Remove user from their current team.
+        Remove user from their current group.
 
         Args:
             user_id: User UUID
@@ -827,7 +831,7 @@ class EnterpriseDatabaseManager:
                 result = await conn.execute(
                     """
                     UPDATE users
-                    SET team_id = NULL,
+                    SET group_id = NULL,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE id = $1
                     """,
@@ -838,22 +842,22 @@ class EnterpriseDatabaseManager:
                 rows_affected = int(result.split()[-1]) if result else 0
 
                 if rows_affected > 0:
-                    logger.info(f"Removed user {user_id} from team")
+                    logger.info(f"Removed user {user_id} from group")
                     return True
                 else:
                     logger.warning(f"User {user_id} not found")
                     return False
 
         except Exception as e:
-            logger.error(f"Error removing user {user_id} from team: {e}")
+            logger.error(f"Error removing user {user_id} from group: {e}")
             return False
 
-    async def get_team_members(self, team_id: str) -> List[Dict[str, Any]]:
+    async def get_group_members(self, group_id: str) -> List[Dict[str, Any]]:
         """
-        Get all members of a team.
+        Get all members of a group.
 
         Args:
-            team_id: Team UUID
+            group_id: Group UUID
 
         Returns:
             List of user dicts with role information
@@ -871,30 +875,30 @@ class EnterpriseDatabaseManager:
                         u.is_active,
                         u.created_at
                     FROM users u
-                    WHERE u.team_id = $1
+                    WHERE u.group_id = $1
                     ORDER BY u.role DESC, u.username
                     """,
-                    team_id,
+                    group_id,
                     timeout=1.0
                 )
                 return [dict(row) for row in rows]
 
         except Exception as e:
-            logger.error(f"Error fetching team members for {team_id}: {e}")
+            logger.error(f"Error fetching group members for {group_id}: {e}")
             return []
 
-    async def get_daily_team_usage(self, team_id: str, date_str: str) -> int:
+    async def get_daily_group_usage(self, group_id: str, date_str: str) -> int:
         """
-        Query today's accumulated token usage for a team from database.
+        Query today's accumulated token usage for a group from database.
 
         This is called during Cold Start (Redis key missing).
 
         Args:
-            team_id: Team identifier
+            group_id: Group identifier
             date_str: Date string in YYYYMMDD format
 
         Returns:
-            Total tokens used today by the team
+            Total tokens used today by the group
         """
         try:
             date_obj = datetime.strptime(date_str, "%Y%m%d").replace(tzinfo=timezone.utc)
@@ -907,50 +911,50 @@ class EnterpriseDatabaseManager:
                     """
                     SELECT COALESCE(SUM(total_tokens), 0)
                     FROM token_usage_logs
-                    WHERE team_id = $1
+                    WHERE group_id = $1
                       AND created_at >= $2
                       AND created_at < $3
                     """,
-                    team_id,
+                    group_id,
                     start_of_day,
                     next_day,  # Fixed: now includes last second of day
                     timeout=0.1
                 )
 
                 logger.info(
-                    f"Cold Start: Fetched daily usage for team={team_id}, "
+                    f"Cold Start: Fetched daily usage for group={group_id}, "
                     f"date={date_str}, usage={result}"
                 )
 
                 return int(result) if result else 0
 
         except asyncpg.exceptions.QueryCanceledError:
-            logger.error(f"Query timeout for team={team_id}, date={date_str}")
+            logger.error(f"Query timeout for group={group_id}, date={date_str}")
             return 0
         except Exception as e:
-            logger.error(f"Error fetching daily team usage for team={team_id}: {e}")
+            logger.error(f"Error fetching daily group usage for group={group_id}: {e}")
             return 0
 
-    async def check_team_model_access(self, team_id: str, model_name: str) -> bool:
+    async def check_group_model_access(self, group_id: str, model_name: str) -> bool:
         """
-        Check if team has access to the specified model.
+        Check if group has access to the specified model.
 
         Args:
-            team_id: Team UUID
+            group_id: Group UUID
             model_name: Model name to check
 
         Returns:
-            True if team can access the model, False otherwise
+            True if group can access the model, False otherwise
         """
         try:
             async with self.pool.acquire() as conn:
                 allowed_models = await conn.fetchval(
                     """
                     SELECT allowed_models
-                    FROM teams
+                    FROM groups
                     WHERE id = $1
                     """,
-                    team_id,
+                    group_id,
                     timeout=0.1
                 )
 
@@ -962,30 +966,30 @@ class EnterpriseDatabaseManager:
                 return model_name in allowed_models
 
         except Exception as e:
-            logger.error(f"Error checking model access for team {team_id}: {e}")
+            logger.error(f"Error checking model access for group {group_id}: {e}")
             # Fail-open: allow access on error
             return True
 
-    async def check_team_route_access(self, team_id: str, route_path: str) -> bool:
+    async def check_group_route_access(self, group_id: str, route_path: str) -> bool:
         """
-        Check if team has access to the specified API route.
+        Check if group has access to the specified API route.
 
         Args:
-            team_id: Team UUID
+            group_id: Group UUID
             route_path: API route path to check (e.g., "/v1/chat/completions")
 
         Returns:
-            True if team can access the route, False otherwise
+            True if group can access the route, False otherwise
         """
         try:
             async with self.pool.acquire() as conn:
                 allowed_routes = await conn.fetchval(
                     """
                     SELECT allowed_routes
-                    FROM teams
+                    FROM groups
                     WHERE id = $1
                     """,
-                    team_id,
+                    group_id,
                     timeout=0.1
                 )
 
@@ -997,7 +1001,7 @@ class EnterpriseDatabaseManager:
                 return route_path in allowed_routes
 
         except Exception as e:
-            logger.error(f"Error checking route access for team {team_id}: {e}")
+            logger.error(f"Error checking route access for group {group_id}: {e}")
             # Fail-open: allow access on error
             return True
 
@@ -1010,21 +1014,21 @@ class EnterpriseDatabaseManager:
         user_id: str,
         email: str,
         name: str,
-        team_name: Optional[str] = None,
+        group_name: Optional[str] = None,
         role: str = "user",
         username: Optional[str] = None
     ) -> bool:
         """
         Auto-provision user from SSO login.
 
-        Creates or updates user with team assignment and role.
-        If team doesn't exist, creates it with default policy.
+        Creates or updates user with group assignment and role.
+        If group doesn't exist, creates it with default policy.
 
         Args:
             user_id: User identifier (sub from SSO - unique ID)
             email: User email
             name: User display name
-            team_name: Team name from SSO claims
+            group_name: Group name from SSO claims
             role: User role (user, team_admin, sys_admin)
             username: Username from SSO (preferred_username - human-readable)
 
@@ -1034,35 +1038,35 @@ class EnterpriseDatabaseManager:
         try:
             async with self.pool.acquire() as conn:
                 # CRITICAL FIX: Wrap in transaction to prevent race conditions
-                # Without this, concurrent SSO logins can create duplicate teams
+                # Without this, concurrent SSO logins can create duplicate groups
                 async with conn.transaction():
-                    # Step 1: Find or create team
-                    team_id = None
-                    if team_name:
-                        team_id = await conn.fetchval(
+                    # Step 1: Find or create group
+                    group_id = None
+                    if group_name:
+                        group_id = await conn.fetchval(
                             """
-                            SELECT id FROM teams WHERE team_name = $1
+                            SELECT id FROM groups WHERE group_name = $1
                             """,
-                            team_name,
+                            group_name,
                             timeout=1.0
                         )
 
-                        if not team_id:
-                            # Auto-create team with default policy
+                        if not group_id:
+                            # Auto-create group with default policy
                             # ON CONFLICT DO NOTHING handles race condition
-                            team_id = await conn.fetchval(
+                            group_id = await conn.fetchval(
                                 """
-                                INSERT INTO teams (team_name, description)
+                                INSERT INTO groups (group_name, description)
                                 VALUES ($1, $2)
-                                ON CONFLICT (team_name) DO UPDATE
-                                SET team_name = EXCLUDED.team_name
+                                ON CONFLICT (group_name) DO UPDATE
+                                SET group_name = EXCLUDED.group_name
                                 RETURNING id
                                 """,
-                                team_name,
-                                f"Auto-created from SSO for {team_name}",
+                                group_name,
+                                f"Auto-created from SSO for {group_name}",
                                 timeout=1.0
                             )
-                            logger.info(f"Auto-created team: {team_name} (id={team_id})")
+                            logger.info(f"Auto-created group: {group_name} (id={group_id})")
 
                     # Step 2: Check if user exists
                     existing_user = await conn.fetchval(
@@ -1081,7 +1085,7 @@ class EnterpriseDatabaseManager:
                             SET username = $1,
                                 email = $2,
                                 name = $3,
-                                team_id = $4,
+                                group_id = $4,
                                 role = $5,
                                 updated_at = CURRENT_TIMESTAMP
                             WHERE id = $6
@@ -1089,12 +1093,12 @@ class EnterpriseDatabaseManager:
                             username or user_id,  # Use username if provided, fallback to user_id
                             email,
                             name,
-                            team_id,
+                            group_id,
                             role,
                             user_id,
                             timeout=1.0
                         )
-                        logger.info(f"Updated SSO user: {user_id} (username={username}) → team={team_name}, role={role}")
+                        logger.info(f"Updated SSO user: {user_id} (username={username}) → group={group_name}, role={role}")
                     else:
                         # Create new user with temporary API key hash (will be replaced when user generates API key)
                         import hashlib
@@ -1102,19 +1106,19 @@ class EnterpriseDatabaseManager:
 
                         await conn.execute(
                             """
-                            INSERT INTO users (id, username, email, name, team_id, role, api_key_hash, is_active)
+                            INSERT INTO users (id, username, email, name, group_id, role, api_key_hash, is_active)
                             VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
                             """,
                             user_id,
                             username or user_id,  # Use username if provided, fallback to user_id
                             email,
                             name,
-                            team_id,
+                            group_id,
                             role,
                             temp_api_key_hash,
                             timeout=1.0
                         )
-                        logger.info(f"Created SSO user: {user_id} (username={username}) → team={team_name}, role={role}")
+                        logger.info(f"Created SSO user: {user_id} (username={username}) → group={group_name}, role={role}")
 
                     return True
 
@@ -1122,48 +1126,48 @@ class EnterpriseDatabaseManager:
             logger.error(f"Error auto-provisioning user {user_id}: {e}")
             return False
 
-    async def get_or_create_team(self, team_name: str, description: str = "") -> Optional[str]:
+    async def get_or_create_group(self, group_name: str, description: str = "") -> Optional[str]:
         """
-        Get existing team or create new one.
+        Get existing group or create new one.
 
         Args:
-            team_name: Team name
-            description: Team description (used if creating new team)
+            group_name: Group name
+            description: Group description (used if creating new group)
 
         Returns:
-            team_id (UUID as string) if successful
+            group_id (UUID as string) if successful
         """
         try:
             async with self.pool.acquire() as conn:
-                # Try to find existing team
-                team_id = await conn.fetchval(
+                # Try to find existing group
+                group_id = await conn.fetchval(
                     """
-                    SELECT id FROM teams WHERE team_name = $1
+                    SELECT id FROM groups WHERE group_name = $1
                     """,
-                    team_name,
+                    group_name,
                     timeout=0.1
                 )
 
-                if team_id:
-                    return str(team_id)
+                if group_id:
+                    return str(group_id)
 
-                # Create new team
-                team_id = await conn.fetchval(
+                # Create new group
+                group_id = await conn.fetchval(
                     """
-                    INSERT INTO teams (team_name, description)
+                    INSERT INTO groups (group_name, description)
                     VALUES ($1, $2)
                     RETURNING id
                     """,
-                    team_name,
-                    description or f"Auto-created for {team_name}",
+                    group_name,
+                    description or f"Auto-created for {group_name}",
                     timeout=1.0
                 )
 
-                logger.info(f"Created new team: {team_name} (id={team_id})")
-                return str(team_id)
+                logger.info(f"Created new group: {group_name} (id={group_id})")
+                return str(group_id)
 
         except Exception as e:
-            logger.error(f"Error getting/creating team {team_name}: {e}")
+            logger.error(f"Error getting/creating group {group_name}: {e}")
             return None
 
     # ========================================================================
@@ -1546,6 +1550,354 @@ class EnterpriseDatabaseManager:
             return True
         except Exception as e:
             logger.error(f"Database health check failed: {e}")
+            return False
+
+    # ========================================================================
+    # Hierarchical Group Methods (Requirement #1-7 Implementation)
+    # ========================================================================
+
+    async def get_group_ancestors(self, group_id: str) -> List[Dict[str, Any]]:
+        """
+        Get all ancestor groups (bottom-up) for policy resolution.
+
+        Returns list ordered from child to root:
+        [child_group, parent_group, grandparent_group, ...]
+
+        Args:
+            group_id: Group UUID
+
+        Returns:
+            List of ancestor groups with policy info
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                rows = await conn.fetch(
+                    """
+                    SELECT group_id, group_name, policy_id, depth
+                    FROM get_ancestor_groups($1)
+                    """,
+                    group_id,
+                    timeout=0.1
+                )
+                return [dict(row) for row in rows]
+        except Exception as e:
+            logger.error(f"Error fetching ancestors for group {group_id}: {e}")
+            return []
+
+    async def get_group_descendants(self, group_id: str) -> List[Dict[str, Any]]:
+        """
+        Get all descendant groups (top-down) for cumulative usage calculation.
+
+        Returns list ordered from parent to leaf:
+        [parent_group, child_group_1, child_group_2, ...]
+
+        Args:
+            group_id: Group UUID
+
+        Returns:
+            List of descendant groups
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                rows = await conn.fetch(
+                    """
+                    SELECT group_id, group_name, depth
+                    FROM get_descendant_groups($1)
+                    """,
+                    group_id,
+                    timeout=0.1
+                )
+                return [dict(row) for row in rows]
+        except Exception as e:
+            logger.error(f"Error fetching descendants for group {group_id}: {e}")
+            return []
+
+    async def get_allowed_models_union(self, user_id: str) -> List[str]:
+        """
+        Get union of allowed_models from all ancestor groups + user's group.
+
+        Implements requirement #5: Model union from all ancestors.
+
+        Args:
+            user_id: User UUID
+
+        Returns:
+            List of allowed model names (union of all ancestor groups)
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                result = await conn.fetchval(
+                    """
+                    SELECT get_allowed_models_union($1)
+                    """,
+                    user_id,
+                    timeout=0.1
+                )
+
+                if result:
+                    # Result is JSONB, convert to list
+                    import json
+                    return json.loads(result) if isinstance(result, str) else result
+                return []
+        except Exception as e:
+            logger.error(f"Error getting allowed models union for user {user_id}: {e}")
+            return []
+
+    async def get_cumulative_group_usage(
+        self,
+        group_id: str,
+        date_str: str
+    ) -> int:
+        """
+        Get cumulative token usage for group + all descendant groups.
+
+        Implements requirement #4: Cumulative calculation.
+
+        Args:
+            group_id: Group UUID
+            date_str: Date string in YYYYMMDD format
+
+        Returns:
+            Total tokens used by group and all descendants
+        """
+        try:
+            date_obj = datetime.strptime(date_str, "%Y%m%d").replace(tzinfo=timezone.utc)
+            start_of_day = date_obj
+            next_day = start_of_day + timedelta(days=1)
+
+            async with self.pool.acquire() as conn:
+                result = await conn.fetchval(
+                    """
+                    SELECT get_cumulative_group_usage($1, $2, $3)
+                    """,
+                    group_id,
+                    start_of_day,
+                    next_day,
+                    timeout=0.1
+                )
+
+                return int(result) if result else 0
+        except Exception as e:
+            logger.error(f"Error getting cumulative usage for group {group_id}: {e}")
+            return 0
+
+    async def validate_group_depth(self, parent_group_id: Optional[str]) -> int:
+        """
+        Validate that adding a child to parent_group_id won't exceed max depth (5 levels).
+
+        Application-level validation as required (#7).
+
+        Args:
+            parent_group_id: Parent group UUID (None for root)
+
+        Returns:
+            Depth level of the new group (0-4)
+
+        Raises:
+            ValueError: If depth would exceed 4 (5 levels total: 0-4)
+        """
+        if parent_group_id is None:
+            return 0  # Root group
+
+        try:
+            async with self.pool.acquire() as conn:
+                parent_depth = await conn.fetchval(
+                    """
+                    SELECT depth_level FROM groups WHERE id = $1
+                    """,
+                    parent_group_id,
+                    timeout=0.1
+                )
+
+                if parent_depth is None:
+                    raise ValueError(f"Parent group {parent_group_id} not found")
+
+                new_depth = parent_depth + 1
+
+                if new_depth > 4:
+                    raise ValueError(
+                        f"Maximum group depth (5 levels) would be exceeded. "
+                        f"Parent depth={parent_depth}, new depth would be={new_depth}"
+                    )
+
+                return new_depth
+        except asyncpg.exceptions.QueryCanceledError:
+            logger.error(f"Query timeout validating depth for parent={parent_group_id}")
+            raise ValueError("Timeout validating group depth")
+        except Exception as e:
+            logger.error(f"Error validating group depth: {e}")
+            raise
+
+    async def create_hierarchical_group(
+        self,
+        group_name: str,
+        description: str,
+        parent_group_id: Optional[str] = None,
+        policy_id: Optional[int] = None,
+        allowed_models: Optional[List[str]] = None,
+        allowed_routes: Optional[List[str]] = None
+    ) -> Optional[str]:
+        """
+        Create a new group with hierarchy support.
+
+        Validates depth before creating. Implements requirement #1 (name unique within parent).
+
+        Args:
+            group_name: Group name (unique within parent, not globally)
+            description: Group description
+            parent_group_id: Parent group UUID (None for root)
+            policy_id: ID of usage policy (optional)
+            allowed_models: List of allowed model names (empty = all allowed)
+            allowed_routes: List of allowed API routes (empty = all allowed)
+
+        Returns:
+            group_id (UUID as string) if created successfully
+
+        Raises:
+            ValueError: If depth would exceed maximum
+        """
+        try:
+            # Validate depth (application-level check - requirement #7)
+            depth_level = await self.validate_group_depth(parent_group_id)
+
+            import json
+            allowed_models_json = json.dumps(allowed_models or [])
+            allowed_routes_json = json.dumps(allowed_routes or [])
+
+            async with self.pool.acquire() as conn:
+                group_id = await conn.fetchval(
+                    """
+                    INSERT INTO groups (
+                        group_name, description, parent_group_id,
+                        policy_id, allowed_models, allowed_routes
+                    )
+                    VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb)
+                    RETURNING id
+                    """,
+                    group_name,
+                    description,
+                    parent_group_id,
+                    policy_id,
+                    allowed_models_json,
+                    allowed_routes_json,
+                    timeout=1.0
+                )
+
+                logger.info(
+                    f"Created hierarchical group: {group_name} "
+                    f"(id={group_id}, parent={parent_group_id}, depth={depth_level})"
+                )
+                return str(group_id)
+
+        except ValueError as e:
+            logger.error(f"Validation error creating group {group_name}: {e}")
+            raise
+        except Exception as e:
+            logger.error(f"Error creating hierarchical group {group_name}: {e}")
+            return None
+
+    async def update_hierarchical_group(
+        self,
+        group_id: str,
+        group_name: Optional[str] = None,
+        description: Optional[str] = None,
+        parent_group_id: Optional[str] = None,
+        policy_id: Optional[int] = None,
+        allowed_models: Optional[List[str]] = None,
+        allowed_routes: Optional[List[str]] = None
+    ) -> bool:
+        """
+        Update group with hierarchy support.
+
+        If parent_group_id is changed, validates new depth.
+
+        Args:
+            group_id: Group UUID
+            group_name: New group name (optional)
+            description: New description (optional)
+            parent_group_id: New parent group UUID (optional)
+            policy_id: New policy ID (optional)
+            allowed_models: New allowed models list (optional)
+            allowed_routes: New allowed routes list (optional)
+
+        Returns:
+            True if updated successfully
+
+        Raises:
+            ValueError: If new parent would exceed max depth
+        """
+        try:
+            import json
+
+            # If changing parent, validate depth
+            if parent_group_id is not None:
+                await self.validate_group_depth(parent_group_id)
+
+            # Build dynamic UPDATE query
+            updates = []
+            params = []
+            param_idx = 1
+
+            if group_name is not None:
+                updates.append(f"group_name = ${param_idx}")
+                params.append(group_name)
+                param_idx += 1
+
+            if description is not None:
+                updates.append(f"description = ${param_idx}")
+                params.append(description)
+                param_idx += 1
+
+            if parent_group_id is not None:
+                updates.append(f"parent_group_id = ${param_idx}")
+                params.append(parent_group_id)
+                param_idx += 1
+
+            if policy_id is not None:
+                updates.append(f"policy_id = ${param_idx}")
+                params.append(policy_id)
+                param_idx += 1
+
+            if allowed_models is not None:
+                updates.append(f"allowed_models = ${param_idx}::jsonb")
+                params.append(json.dumps(allowed_models))
+                param_idx += 1
+
+            if allowed_routes is not None:
+                updates.append(f"allowed_routes = ${param_idx}::jsonb")
+                params.append(json.dumps(allowed_routes))
+                param_idx += 1
+
+            if not updates:
+                logger.warning(f"No updates provided for group {group_id}")
+                return False
+
+            updates.append(f"updated_at = CURRENT_TIMESTAMP")
+            params.append(group_id)
+
+            query = f"""
+                UPDATE groups
+                SET {', '.join(updates)}
+                WHERE id = ${param_idx}
+            """
+
+            async with self.pool.acquire() as conn:
+                result = await conn.execute(query, *params, timeout=1.0)
+
+                rows_affected = int(result.split()[-1]) if result else 0
+
+                if rows_affected > 0:
+                    logger.info(f"Updated hierarchical group {group_id}")
+                    return True
+                else:
+                    logger.warning(f"Group {group_id} not found")
+                    return False
+
+        except ValueError as e:
+            logger.error(f"Validation error updating group {group_id}: {e}")
+            raise
+        except Exception as e:
+            logger.error(f"Error updating hierarchical group {group_id}: {e}")
             return False
 
     # ========================================================================
