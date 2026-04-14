@@ -151,6 +151,12 @@ class EnterpriseDatabaseManager:
                         COALESCE(agent_p.transformation_chain, team_p.transformation_chain, user_p.transformation_chain, '[]'::jsonb) as transformation_chain,
                         COALESCE(agent_p.model_limit_period, team_p.model_limit_period, user_p.model_limit_period, 'daily') as model_limit_period,
                         COALESCE(agent_p.enable_model_transformation, team_p.enable_model_transformation, user_p.enable_model_transformation, FALSE) as enable_model_transformation,
+                        -- Cost tracking fields (Migration 005)
+                        COALESCE(agent_p.daily_cost_limit, team_p.daily_cost_limit, user_p.daily_cost_limit) as daily_cost_limit,
+                        COALESCE(agent_p.monthly_cost_limit, team_p.monthly_cost_limit, user_p.monthly_cost_limit) as monthly_cost_limit,
+                        COALESCE(agent_p.use_daily_cost_limit, team_p.use_daily_cost_limit, user_p.use_daily_cost_limit, FALSE) as use_daily_cost_limit,
+                        COALESCE(agent_p.use_monthly_cost_limit, team_p.use_monthly_cost_limit, user_p.use_monthly_cost_limit, FALSE) as use_monthly_cost_limit,
+                        COALESCE(agent_p.cost_over_limit_action, team_p.cost_over_limit_action, user_p.cost_over_limit_action, 'INHERIT_TOKEN') as cost_over_limit_action,
                         -- User/Agent/Group context
                         u.agent_id,
                         a.agent_name,
@@ -187,6 +193,12 @@ class EnterpriseDatabaseManager:
                     "transformation_chain": [],
                     "model_limit_period": "daily",
                     "enable_model_transformation": False,
+                    # Cost tracking defaults (Migration 005)
+                    "daily_cost_limit": None,
+                    "monthly_cost_limit": None,
+                    "use_daily_cost_limit": False,
+                    "use_monthly_cost_limit": False,
+                    "cost_over_limit_action": "INHERIT_TOKEN",
                     # Context
                     "agent_id": None,
                     "agent_name": None,

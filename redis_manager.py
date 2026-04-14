@@ -465,6 +465,126 @@ class EnterpriseRedisManager:
         except Exception as e:
             logger.error(f"Error incrementing usage for {identifier}: {e}")
 
+    # ========================================================================
+    # Cost Tracking Methods (Migration 005)
+    # ========================================================================
+
+    async def get_daily_cost(self, user_id: str, date_str: str = None) -> float:
+        """
+        Get daily cost usage from Redis.
+
+        Args:
+            user_id: User identifier
+            date_str: Date string (YYYYMMDD), defaults to today
+
+        Returns:
+            Current cost in USD (float)
+        """
+        today = date_str or datetime.now(timezone.utc).strftime("%Y%m%d")
+        key = f"cost:daily:{user_id}:{today}"
+
+        try:
+            value = await self.get(key)
+            return float(value) if value else 0.0
+        except Exception as e:
+            logger.error(f"Error getting daily cost for {user_id}: {e}")
+            return 0.0
+
+    async def get_monthly_cost(self, user_id: str, month_str: str = None) -> float:
+        """
+        Get monthly cost usage from Redis.
+
+        Args:
+            user_id: User identifier
+            month_str: Month string (YYYYMM), defaults to current month
+
+        Returns:
+            Current cost in USD (float)
+        """
+        month = month_str or datetime.now(timezone.utc).strftime("%Y%m")
+        key = f"cost:monthly:{user_id}:{month}"
+
+        try:
+            value = await self.get(key)
+            return float(value) if value else 0.0
+        except Exception as e:
+            logger.error(f"Error getting monthly cost for {user_id}: {e}")
+            return 0.0
+
+    async def increment_cost(
+        self,
+        user_id: str,
+        cost_usd: float,
+        date_str: str = None
+    ):
+        """
+        Increment cost tracking for daily and monthly counters.
+
+        Uses INCRBYFLOAT for precise decimal arithmetic.
+        Skips increment if cost_usd <= 0.0 (free model optimization).
+
+        Args:
+            user_id: User identifier
+            cost_usd: Cost in USD to add (e.g., 0.0045)
+            date_str: Date string (YYYYMMDD), defaults to today
+
+        Performance: ~2ms (2x INCRBYFLOAT operations)
+        """
+        if cost_usd <= 0.0:
+            # Skip for free models (performance optimization)
+            return
+
+        today = date_str or datetime.now(timezone.utc).strftime("%Y%m%d")
+        month = today[:6]  # "202604"
+
+        daily_key = f"cost:daily:{user_id}:{today}"
+        monthly_key = f"cost:monthly:{user_id}:{month}"
+
+        try:
+            async with self.pipeline(transaction=True) as pipe:
+                # INCRBYFLOAT supports precise decimal increment
+                pipe.incrbyfloat(daily_key, cost_usd)
+                pipe.incrbyfloat(monthly_key, cost_usd)
+                await pipe.execute()
+
+            logger.debug(
+                f"Cost incremented: user={user_id}, cost=${cost_usd:.6f}, "
+                f"daily_key={daily_key}, monthly_key={monthly_key}"
+            )
+        except Exception as e:
+            logger.error(f"Error incrementing cost for {user_id}: {e}")
+            # Fail-open: Don't block on cost tracking errors
+
+    async def initialize_cost_key_with_expiration(
+        self,
+        user_id: str,
+        initial_cost: float,
+        date_str: str
+    ):
+        """
+        Initialize cost key with staggered expiration (Cold Start).
+
+        Args:
+            user_id: User identifier
+            initial_cost: Initial cost value (from DB or 0.0)
+            date_str: Date string (YYYYMMDD)
+        """
+        daily_key = f"cost:daily:{user_id}:{date_str}"
+
+        # Calculate staggered expiration (same pattern as token keys)
+        expiration = self.calculate_staggered_expiration(user_id)
+
+        try:
+            await self.redis.set(daily_key, str(initial_cost))
+            await self.redis.expireat(daily_key, int(expiration.timestamp()))
+
+            logger.debug(
+                f"Initialized cost key {daily_key} with value={initial_cost}, "
+                f"expiration={expiration.isoformat()}"
+            )
+        except Exception as e:
+            logger.error(f"Error initializing cost key {daily_key}: {e}")
+
 
 # Global singleton instance
 redis_manager = EnterpriseRedisManager()

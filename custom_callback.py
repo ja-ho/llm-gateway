@@ -283,6 +283,37 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                     f"{data['metadata'].get('_transformed_model')}"
                 )
 
+            # Step 3.6: Cost Limit Check (Migration 005)
+            # Check BOTH daily and monthly cost limits
+            # Only check cost for paid models (skip free models for performance)
+            model = data.get("model", "")
+            is_free_model = self._is_free_model(model)
+
+            if not is_free_model:  # Only check cost for paid models
+                use_daily_cost = policy.get("use_daily_cost_limit", False)
+                use_monthly_cost = policy.get("use_monthly_cost_limit", False)
+
+                if use_daily_cost or use_monthly_cost:
+                    today = datetime.now(timezone.utc).strftime("%Y%m%d")
+                    month = today[:6]  # "202604"
+
+                    # Check daily cost limit
+                    if use_daily_cost:
+                        current_daily_cost = await self._get_daily_cost_usage(user_id, today)
+                        data["metadata"]["_daily_cost_before"] = float(current_daily_cost)
+                        data["metadata"]["_daily_cost_limit"] = float(policy.get("daily_cost_limit", 0.0))
+
+                        await self._check_cost_limit(user_id, current_daily_cost, policy, data, "daily")
+
+                    # Check monthly cost limit
+                    if use_monthly_cost:
+                        current_monthly_cost = await self._get_monthly_cost_usage(user_id, month)
+                        data["metadata"]["_monthly_cost_before"] = float(current_monthly_cost)
+                        data["metadata"]["_monthly_cost_limit"] = float(policy.get("monthly_cost_limit", 0.0))
+
+                        await self._check_cost_limit(user_id, current_monthly_cost, policy, data, "monthly")
+
+            # Step 4: Token Limit Check (existing)
             # Check if limit exceeded
             if daily_limit > 0 and current_usage >= daily_limit:
                 logger.warning(
@@ -464,6 +495,40 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 except Exception as e:
                     logger.error(f"Error tracking model usage: {e}")
                     # Fail-open: Don't block on tracking errors
+
+            # Step 1.6: Calculate and track cost (Migration 005)
+            model = kwargs.get("model", "")
+
+            # Calculate cost
+            try:
+                cost_usd = await self._calculate_request_cost(
+                    model=model,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    response_obj=response_obj
+                )
+            except Exception as e:
+                # Fail-closed for paid models, fail-open for free models
+                if self._is_free_model(model):
+                    logger.warning(f"Cost calculation failed for free model {model}: {e}")
+                    cost_usd = 0.0
+                else:
+                    logger.error(f"Cost calculation CRITICAL failure for paid model {model}: {e}")
+                    raise  # Block request (fail-closed for paid models)
+
+            # Track cost in Redis (skip if free model)
+            if cost_usd > 0.0:
+                today = datetime.now(timezone.utc).strftime("%Y%m%d")
+                await redis_manager.increment_cost(user_id, cost_usd, today)
+
+                logger.debug(
+                    f"Cost tracked: user={user_id}, model={model}, "
+                    f"cost=${cost_usd:.6f}, tokens={total_tokens}"
+                )
+
+            # Add cost to metadata for logging
+            metadata["_request_cost_usd"] = float(cost_usd)
+            metadata["_cost_per_1k_tokens"] = float(cost_usd / total_tokens * 1000) if total_tokens > 0 else 0.0
 
             # Step 2: Emit JSON log to stdout (Vector will collect)
             await self._emit_usage_log(
@@ -758,6 +823,305 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
 
         # No transformation needed (requested model is available)
         return False
+
+    # ========================================================================
+    # Cost Calculation and Tracking Methods (Migration 005)
+    # ========================================================================
+
+    def _is_free_model(self, model: str) -> bool:
+        """
+        Check if model is free (cost=0.0).
+
+        Free models skip cost tracking for performance optimization.
+
+        Args:
+            model: Model name (e.g., "llama3.1-8b")
+
+        Returns:
+            True if model is free, False if paid
+        """
+        FREE_MODELS = {
+            "llama3.1-8b",
+            "llama3.1-70b",
+            "mistral-7b",
+        }
+        return model in FREE_MODELS
+
+    def _get_model_cost_from_config(self, model: str) -> tuple[float, float]:
+        """
+        Get model cost from config as fallback when LiteLLM fails.
+
+        Args:
+            model: Model name
+
+        Returns:
+            (input_cost_per_token, output_cost_per_token) in USD
+            (0.0, 0.0) if model not found or free
+        """
+        # Model pricing (sync with config.yaml and Migration 005 SQL)
+        MODEL_COSTS = {
+            # Anthropic Claude
+            "claude-3-5-sonnet-20241022": (3.0e-06, 1.5e-05),
+            "claude-3-5-haiku-20241022": (8.0e-07, 4.0e-06),
+            "claude-3-haiku-20240307": (2.5e-07, 1.25e-06),
+            "claude-3-opus-20240229": (1.5e-05, 7.5e-05),
+            "claude-3-sonnet-20240229": (3.0e-06, 1.5e-05),
+            # Free models
+            "llama3.1-8b": (0.0, 0.0),
+            "llama3.1-70b": (0.0, 0.0),
+            "mistral-7b": (0.0, 0.0),
+        }
+
+        return MODEL_COSTS.get(model, (0.0, 0.0))
+
+    async def _calculate_request_cost(
+        self,
+        model: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        response_obj: Any = None
+    ) -> float:
+        """
+        Calculate cost of LLM request in USD.
+
+        Strategy:
+        1. Try LiteLLM's completion_cost() (most accurate)
+        2. Fallback to manual calculation from config
+        3. Error handling:
+           - Free models: Fail-open (return 0.0)
+           - Paid models: Fail-closed (raise exception)
+
+        Args:
+            model: Model name
+            prompt_tokens: Input token count
+            completion_tokens: Output token count
+            response_obj: LiteLLM response object (optional)
+
+        Returns:
+            Cost in USD (float)
+
+        Raises:
+            Exception: For paid models if cost calculation fails (fail-closed)
+        """
+        try:
+            # Strategy 1: LiteLLM completion_cost (preferred)
+            if response_obj is not None:
+                try:
+                    import litellm
+                    cost = litellm.completion_cost(
+                        completion_response=response_obj,
+                        model=model
+                    )
+                    if cost is not None and cost >= 0:
+                        logger.debug(f"Cost from LiteLLM: ${cost:.6f} (model={model})")
+                        return float(cost)
+                except Exception as e:
+                    logger.warning(f"LiteLLM completion_cost failed for {model}: {e}")
+
+            # Strategy 2: Manual calculation from config
+            input_cost_per_token, output_cost_per_token = self._get_model_cost_from_config(model)
+
+            if input_cost_per_token == 0.0 and output_cost_per_token == 0.0:
+                # Free model
+                logger.debug(f"Free model detected: {model} (cost=0.0)")
+                return 0.0
+
+            cost = (prompt_tokens * input_cost_per_token) + (completion_tokens * output_cost_per_token)
+            logger.debug(
+                f"Cost from config: ${cost:.6f} (model={model}, "
+                f"prompt={prompt_tokens}*{input_cost_per_token:.8f}, "
+                f"completion={completion_tokens}*{output_cost_per_token:.8f})"
+            )
+            return cost
+
+        except Exception as e:
+            # Fail-closed for paid models, fail-open for free models
+            if self._is_free_model(model):
+                logger.warning(f"Cost calculation failed for free model {model}: {e}")
+                return 0.0
+            else:
+                logger.error(
+                    f"CRITICAL: Cost calculation failed for paid model {model}: {e}",
+                    exc_info=True
+                )
+                raise  # Fail-closed: Block request for paid models
+
+    async def _get_daily_cost_usage(self, user_id: str, date_str: str) -> float:
+        """
+        Get daily cost usage with Cold Start handling.
+
+        Returns: current cost in USD (float)
+        """
+        cost_key = f"cost:daily:{user_id}:{date_str}"
+
+        # Try Redis first
+        cost = await redis_manager.get_daily_cost(user_id, date_str)
+        if cost > 0:
+            return cost
+
+        # Cold Start: Initialize from 0.0 (start tracking from now)
+        logger.debug(f"Cost Cold Start: Initializing cost key for {user_id} on {date_str}")
+
+        # Distributed lock (same pattern as token Cold Start)
+        lock_key = f"lock:{cost_key}"
+        lock_value = str(uuid.uuid4())
+        lock_acquired = await redis_manager.redis.set(
+            lock_key, lock_value, nx=True, ex=self.cold_start_lock_ttl
+        )
+
+        if not lock_acquired:
+            # Wait for initialization
+            for attempt in range(6):
+                await asyncio.sleep(0.05)
+                cost = await redis_manager.get_daily_cost(user_id, date_str)
+                if cost >= 0:  # Key exists (even if 0.0)
+                    logger.debug(f"Cost Cold Start wait success after {(attempt+1)*50}ms")
+                    return cost
+
+            logger.warning(f"Cost Cold Start timeout for {cost_key}")
+            return 0.0
+
+        try:
+            # Initialize cost key with 0.0
+            await redis_manager.initialize_cost_key_with_expiration(
+                user_id, 0.0, date_str
+            )
+            return 0.0
+
+        finally:
+            # Release lock
+            lua_script = """
+            if redis.call("get", KEYS[1]) == ARGV[1] then
+                return redis.call("del", KEYS[1])
+            else
+                return 0
+            end
+            """
+            try:
+                await redis_manager.redis.eval(lua_script, 1, lock_key, lock_value)
+            except Exception as e:
+                logger.error(f"Error releasing cost lock {lock_key}: {e}")
+
+    async def _get_monthly_cost_usage(self, user_id: str, month_str: str) -> float:
+        """
+        Get monthly cost usage from Redis.
+
+        Returns: current cost in USD (float)
+        """
+        return await redis_manager.get_monthly_cost(user_id, month_str)
+
+    async def _check_cost_limit(
+        self,
+        user_id: str,
+        current_cost: float,
+        policy: Dict[str, Any],
+        data: Dict[str, Any],
+        limit_type: str  # "daily" or "monthly"
+    ) -> bool:
+        """
+        Check if user has exceeded cost limit and apply action.
+
+        Args:
+            user_id: User identifier
+            current_cost: Current cost usage in USD
+            policy: User policy dict
+            data: Request data (will be modified if fallback applied)
+            limit_type: "daily" or "monthly"
+
+        Returns:
+            True if limit exceeded and action taken
+            False if under limit or no cost limit configured
+
+        Raises:
+            HTTPException: If limit exceeded and action is BLOCK
+        """
+        if limit_type == "daily":
+            use_limit = policy.get("use_daily_cost_limit", False)
+            cost_limit = policy.get("daily_cost_limit", 0.0)
+        else:  # monthly
+            use_limit = policy.get("use_monthly_cost_limit", False)
+            cost_limit = policy.get("monthly_cost_limit", 0.0)
+
+        if not use_limit or not cost_limit or cost_limit <= 0:
+            # No cost limit configured
+            return False
+
+        if current_cost < cost_limit:
+            # Under limit
+            return False
+
+        # Cost limit exceeded
+        cost_over_limit_action = policy.get("cost_over_limit_action", "INHERIT_TOKEN")
+
+        logger.warning(
+            f"{limit_type.capitalize()} cost limit exceeded: user={user_id}, "
+            f"cost=${current_cost:.4f}, limit=${cost_limit:.4f}, "
+            f"action={cost_over_limit_action}"
+        )
+
+        # Determine action
+        if cost_over_limit_action == "INHERIT_TOKEN":
+            # Use same action as token limit
+            cost_over_limit_action = policy.get("over_limit_action", "BLOCK")
+
+        if cost_over_limit_action == "BLOCK":
+            raise HTTPException(
+                status_code=429,
+                detail=f"{limit_type.capitalize()} cost limit exceeded. Spent: ${current_cost:.2f}, Limit: ${cost_limit:.2f}. Resets at {'midnight' if limit_type == 'daily' else 'month start'} UTC."
+            )
+
+        elif cost_over_limit_action == "FALLBACK_FREE":
+            # Switch to free model
+            FREE_MODELS = ["llama3.1-8b", "llama3.1-70b", "mistral-7b"]
+            original_model = data.get("model", "")
+
+            # Use first available free model
+            fallback_model = FREE_MODELS[0]  # Default to llama3.1-8b
+
+            logger.info(
+                f"Cost limit fallback: {original_model} → {fallback_model} "
+                f"(user={user_id}, {limit_type} cost=${current_cost:.2f}/${cost_limit:.2f})"
+            )
+
+            data["model"] = fallback_model
+            data["metadata"]["_cost_fallback_applied"] = True
+            data["metadata"]["_original_model_cost"] = original_model
+            data["metadata"][f"_{limit_type}_cost_current"] = float(current_cost)
+            data["metadata"][f"_{limit_type}_cost_limit"] = float(cost_limit)
+
+            return True
+
+        elif cost_over_limit_action == "RPM_THROTTLE":
+            # RPM throttling
+            current_minute = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+            rpm_key = f"rpm:cost:{user_id}:{current_minute}"
+            rpm_limit = policy.get("rpm_limit", self.default_rpm_limit)
+
+            rpm_count = await redis_manager.redis.incr(rpm_key)
+            if rpm_count == 1:
+                await redis_manager.redis.expire(rpm_key, 60)
+
+            if rpm_count > rpm_limit:
+                raise HTTPException(
+                    status_code=429,
+                    detail=(
+                        f"{limit_type.capitalize()} cost limit (${cost_limit:.2f}) exceeded. "
+                        f"Currently limited to {rpm_limit} requests per minute. "
+                        f"Resets at {'midnight' if limit_type == 'daily' else 'month start'} UTC."
+                    )
+                )
+
+            logger.info(f"Cost RPM throttling: user={user_id}, requests={rpm_count}/{rpm_limit}")
+            data["metadata"]["_cost_rpm_throttled"] = True
+            data["metadata"]["_cost_rpm_count"] = rpm_count
+
+            return True
+
+        # Unknown action, default to BLOCK
+        raise HTTPException(
+            status_code=429,
+            detail=f"{limit_type.capitalize()} cost limit exceeded. Spent: ${current_cost:.2f}, Limit: ${cost_limit:.2f}"
+        )
 
     # ========================================================================
     # Helper Methods
@@ -1350,6 +1714,15 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 # Telemetry info (for ROI analytics: LOC per dollar)
                 "loc_added": metadata.get("_loc_added", 0),
                 "loc_deleted": metadata.get("_loc_deleted", 0),
+                # Cost tracking info (Migration 005)
+                "request_cost_usd": metadata.get("_request_cost_usd", 0.0),
+                "cost_per_1k_tokens": metadata.get("_cost_per_1k_tokens", 0.0),
+                "daily_cost_before": metadata.get("_daily_cost_before", 0.0),
+                "monthly_cost_before": metadata.get("_monthly_cost_before", 0.0),
+                "daily_cost_limit": metadata.get("_daily_cost_limit", 0.0),
+                "monthly_cost_limit": metadata.get("_monthly_cost_limit", 0.0),
+                "cost_fallback_applied": metadata.get("_cost_fallback_applied", False),
+                "cost_rpm_throttled": metadata.get("_cost_rpm_throttled", False),
             },
         }
 
