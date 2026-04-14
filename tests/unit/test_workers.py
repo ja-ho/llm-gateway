@@ -86,8 +86,8 @@ class TestPostgresBillingWorker:
             },
             "latency_ms": 1200,
             "metadata": {
-                "team_id": "team_456",
-                "team_name": "Engineering",
+                "group_id": "group_456",
+                "group_name": "Engineering",
                 "agent_id": "agent_789",
                 "agent_name": "Code Assistant",
                 "session_id": "sess_abc123",
@@ -244,8 +244,8 @@ class TestClickHouseAnalyticsWorker:
             },
             "latency_ms": 1200,
             "metadata": {
-                "team_id": "team_456",
-                "team_name": "Engineering",
+                "group_id": "group_456",
+                "group_name": "Engineering",
                 "agent_id": "agent_789",
                 "agent_name": "Code Assistant",
                 "agent_type": "bash",
@@ -264,8 +264,8 @@ class TestClickHouseAnalyticsWorker:
         assert transformed["date"] == "2024-01-15"
         assert transformed["event_type"] == "llm_usage"
         assert transformed["user_id"] == "user_123"
-        assert transformed["team_id"] == "team_456"
-        assert transformed["team_name"] == "Engineering"
+        assert transformed["group_id"] == "group_456"
+        assert transformed["group_name"] == "Engineering"
         assert transformed["model"] == "claude-sonnet-4"
         assert transformed["prompt_tokens"] == 100
         assert transformed["completion_tokens"] == 50
@@ -284,8 +284,8 @@ class TestClickHouseAnalyticsWorker:
             "user_id": "user_123",
             "action": "session_end",
             "metadata": {
-                "team_id": "team_456",
-                "team_name": "Engineering",
+                "group_id": "group_456",
+                "group_name": "Engineering",
                 "session_duration_ms": 3600000,
                 "request_count": 25,
                 "total_tokens": 5000
@@ -312,8 +312,8 @@ class TestClickHouseAnalyticsWorker:
             "tool_name": "bash",
             "decision": "approved",
             "metadata": {
-                "team_id": "team_456",
-                "team_name": "Engineering",
+                "group_id": "group_456",
+                "group_name": "Engineering",
                 "role": "developer",
                 "session_id": "sess_abc123"
             }
@@ -335,8 +335,8 @@ class TestClickHouseAnalyticsWorker:
             "session_id": "sess_abc123",
             "action": "file_edit",
             "metadata": {
-                "team_id": "team_456",
-                "team_name": "Engineering",
+                "group_id": "group_456",
+                "group_name": "Engineering",
                 "lines_added": 50,
                 "lines_removed": 20,
                 "lines_modified": 10,
