@@ -465,6 +465,362 @@ class EnterpriseRedisManager:
         except Exception as e:
             logger.error(f"Error incrementing usage for {identifier}: {e}")
 
+    # ========================================================================
+    # Cost Tracking Methods (Migration 005)
+    # ========================================================================
+
+    async def get_daily_cost(self, user_id: str, date_str: str = None) -> float:
+        """
+        Get daily cost usage from Redis.
+
+        Args:
+            user_id: User identifier
+            date_str: Date string (YYYYMMDD), defaults to today
+
+        Returns:
+            Current cost in USD (float)
+        """
+        today = date_str or datetime.now(timezone.utc).strftime("%Y%m%d")
+        key = f"cost:daily:{user_id}:{today}"
+
+        try:
+            value = await self.get(key)
+            return float(value) if value else 0.0
+        except Exception as e:
+            logger.error(f"Error getting daily cost for {user_id}: {e}")
+            return 0.0
+
+    async def get_monthly_cost(self, user_id: str, month_str: str = None) -> float:
+        """
+        Get monthly cost usage from Redis.
+
+        Args:
+            user_id: User identifier
+            month_str: Month string (YYYYMM), defaults to current month
+
+        Returns:
+            Current cost in USD (float)
+        """
+        month = month_str or datetime.now(timezone.utc).strftime("%Y%m")
+        key = f"cost:monthly:{user_id}:{month}"
+
+        try:
+            value = await self.get(key)
+            return float(value) if value else 0.0
+        except Exception as e:
+            logger.error(f"Error getting monthly cost for {user_id}: {e}")
+            return 0.0
+
+    async def increment_cost(
+        self,
+        user_id: str,
+        cost_usd: float,
+        date_str: str = None
+    ):
+        """
+        Increment cost tracking for daily and monthly counters.
+
+        Uses INCRBYFLOAT for precise decimal arithmetic.
+        Skips increment if cost_usd <= 0.0 (free model optimization).
+
+        Args:
+            user_id: User identifier
+            cost_usd: Cost in USD to add (e.g., 0.0045)
+            date_str: Date string (YYYYMMDD), defaults to today
+
+        Performance: ~2ms (2x INCRBYFLOAT operations)
+        """
+        if cost_usd <= 0.0:
+            # Skip for free models (performance optimization)
+            return
+
+        today = date_str or datetime.now(timezone.utc).strftime("%Y%m%d")
+        month = today[:6]  # "202604"
+
+        daily_key = f"cost:daily:{user_id}:{today}"
+        monthly_key = f"cost:monthly:{user_id}:{month}"
+
+        try:
+            async with self.pipeline(transaction=True) as pipe:
+                # INCRBYFLOAT supports precise decimal increment
+                pipe.incrbyfloat(daily_key, cost_usd)
+                pipe.incrbyfloat(monthly_key, cost_usd)
+                await pipe.execute()
+
+            logger.debug(
+                f"Cost incremented: user={user_id}, cost=${cost_usd:.6f}, "
+                f"daily_key={daily_key}, monthly_key={monthly_key}"
+            )
+        except Exception as e:
+            logger.error(f"Error incrementing cost for {user_id}: {e}")
+            # Fail-open: Don't block on cost tracking errors
+
+    async def initialize_cost_key_with_expiration(
+        self,
+        user_id: str,
+        initial_cost: float,
+        date_str: str
+    ):
+        """
+        Initialize cost key with staggered expiration (Cold Start).
+
+        Args:
+            user_id: User identifier
+            initial_cost: Initial cost value (from DB or 0.0)
+            date_str: Date string (YYYYMMDD)
+        """
+        daily_key = f"cost:daily:{user_id}:{date_str}"
+
+        # Calculate staggered expiration (same pattern as token keys)
+        expiration = self.calculate_staggered_expiration(user_id)
+
+        try:
+            await self.redis.set(daily_key, str(initial_cost))
+            await self.redis.expireat(daily_key, int(expiration.timestamp()))
+
+            logger.debug(
+                f"Initialized cost key {daily_key} with value={initial_cost}, "
+                f"expiration={expiration.isoformat()}"
+            )
+        except Exception as e:
+            logger.error(f"Error initializing cost key {daily_key}: {e}")
+
+    # ========================================================================
+    # TTFT Measurement & PEAK State Management (Migration 005)
+    # ========================================================================
+
+    async def add_ttft_measurement(
+        self,
+        ttft_seconds: float,
+        request_id: str,
+        minute_key: str = None
+    ):
+        """
+        Add TTFT measurement to global sorted set.
+
+        Args:
+            ttft_seconds: Time to first token in seconds
+            request_id: Unique request identifier (UUID)
+            minute_key: Minute key (YYYYMMDDHHMM), defaults to current minute
+
+        Redis key: ttft:global:{minute} → SORTED SET
+        Score: TTFT in seconds
+        Member: request_id (UUID)
+        TTL: 5 minutes (300 seconds)
+        """
+        if minute_key is None:
+            minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+
+        key = f"ttft:global:{minute_key}"
+
+        try:
+            # Add to sorted set (score = TTFT value)
+            await self.redis.zadd(key, {request_id: ttft_seconds})
+
+            # Set TTL on first write
+            ttl = await self.redis.ttl(key)
+            if ttl == -1:  # No TTL set
+                await self.redis.expire(key, 300)  # 5 minutes
+
+            logger.debug(
+                f"TTFT measurement added: key={key}, request={request_id}, "
+                f"ttft={ttft_seconds:.3f}s"
+            )
+        except Exception as e:
+            logger.error(f"Error adding TTFT measurement: {e}")
+            # Fail-open: Don't block on TTFT tracking errors
+
+    async def get_ttft_percentile(
+        self,
+        percentile: int,
+        minute_key: str = None
+    ) -> tuple[float, int]:
+        """
+        Calculate TTFT percentile from global sorted set.
+
+        Args:
+            percentile: Percentile to calculate (0-100)
+            minute_key: Minute key (YYYYMMDDHHMM), defaults to current minute
+
+        Returns:
+            (percentile_value, sample_count)
+            percentile_value: TTFT value at percentile (seconds)
+            sample_count: Number of samples in sorted set
+        """
+        if minute_key is None:
+            minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+
+        key = f"ttft:global:{minute_key}"
+
+        try:
+            # Get total count
+            count = await self.redis.zcard(key)
+            if count == 0:
+                return (0.0, 0)
+
+            # Calculate index for percentile
+            # p75 of 100 samples = index 74 (0-indexed)
+            index = int((percentile / 100.0) * count) - 1
+            index = max(0, min(index, count - 1))  # Clamp to valid range
+
+            # Get value at index (ZRANGE with scores)
+            result = await self.redis.zrange(key, index, index, withscores=True)
+
+            if result:
+                ttft_value = float(result[0][1])  # (member, score)
+                return (ttft_value, count)
+            else:
+                return (0.0, count)
+
+        except Exception as e:
+            logger.error(f"Error calculating TTFT percentile: {e}")
+            return (0.0, 0)
+
+    async def get_peak_state(self, user_id: str) -> str:
+        """
+        Get user's PEAK state.
+
+        Args:
+            user_id: User identifier
+
+        Returns:
+            "PEAK" or None
+        """
+        key = f"peak_state:{user_id}"
+
+        try:
+            state = await self.get(key)
+            return state  # "PEAK" or None
+        except Exception as e:
+            logger.error(f"Error getting PEAK state for {user_id}: {e}")
+            return None
+
+    async def set_peak_state(
+        self,
+        user_id: str,
+        state: str,
+        reason: dict = None,
+        ttl: int = 86400  # 24 hours
+    ):
+        """
+        Set user's PEAK state.
+
+        Args:
+            user_id: User identifier
+            state: "PEAK" or None (delete)
+            reason: Reason for PEAK entry (4-AND condition details)
+            ttl: TTL in seconds (default: 24 hours)
+        """
+        state_key = f"peak_state:{user_id}"
+        reason_key = f"peak_reason:{user_id}"
+        peak_users_key = "peak_users"
+
+        try:
+            if state == "PEAK":
+                # Set PEAK state
+                await self.redis.set(state_key, "PEAK", ex=ttl)
+
+                # Save entry reason
+                if reason:
+                    import json
+                    await self.redis.set(reason_key, json.dumps(reason), ex=ttl)
+
+                # Add to PEAK users set
+                await self.redis.sadd(peak_users_key, user_id)
+
+                logger.info(f"User {user_id} entered PEAK state: {reason}")
+
+            else:
+                # Exit PEAK state
+                await self.redis.delete(state_key)
+                await self.redis.delete(reason_key)
+                await self.redis.srem(peak_users_key, user_id)
+
+                logger.info(f"User {user_id} exited PEAK state")
+
+        except Exception as e:
+            logger.error(f"Error setting PEAK state for {user_id}: {e}")
+
+    async def get_peak_users_count(self) -> int:
+        """
+        Get count of users currently in PEAK state.
+
+        Returns:
+            Number of users in PEAK state
+        """
+        try:
+            count = await self.redis.scard("peak_users")
+            return count
+        except Exception as e:
+            logger.error(f"Error getting PEAK users count: {e}")
+            return 0
+
+    async def check_evaluation_guard(
+        self,
+        user_id: str,
+        guard_seconds: int = 60
+    ) -> bool:
+        """
+        Check if PEAK evaluation should be skipped (guard period).
+
+        Args:
+            user_id: User identifier
+            guard_seconds: Guard period in seconds (default: 60)
+
+        Returns:
+            True if should skip evaluation (guard active)
+            False if should proceed with evaluation
+        """
+        key = f"last_eval:{user_id}"
+
+        try:
+            # Try to set guard with NX (only if not exists)
+            guard_set = await self.redis.set(key, "1", ex=guard_seconds, nx=True)
+
+            # If guard_set is True, guard was not active (can proceed)
+            # If guard_set is False, guard was active (should skip)
+            return not guard_set
+
+        except Exception as e:
+            logger.error(f"Error checking evaluation guard: {e}")
+            return False  # Fail-open: Allow evaluation on error
+
+    async def increment_low_sample_streak(self, user_id: str) -> int:
+        """
+        Increment low sample streak counter for PEAK exit fallback.
+
+        Args:
+            user_id: User identifier
+
+        Returns:
+            New streak count
+        """
+        key = f"low_sample_streak:{user_id}"
+
+        try:
+            count = await self.redis.incr(key)
+            if count == 1:
+                # Set TTL on first increment (24 hours)
+                await self.redis.expire(key, 86400)
+            return count
+        except Exception as e:
+            logger.error(f"Error incrementing low sample streak: {e}")
+            return 0
+
+    async def reset_low_sample_streak(self, user_id: str):
+        """
+        Reset low sample streak counter.
+
+        Args:
+            user_id: User identifier
+        """
+        key = f"low_sample_streak:{user_id}"
+
+        try:
+            await self.redis.delete(key)
+        except Exception as e:
+            logger.error(f"Error resetting low sample streak: {e}")
+
 
 # Global singleton instance
 redis_manager = EnterpriseRedisManager()

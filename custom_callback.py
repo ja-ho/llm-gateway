@@ -258,6 +258,90 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             # Note: Route checking requires request path which may not be available in all contexts
             # This is a placeholder for future implementation if route info is added to data dict
 
+            # Step 3.5: Model Transformation (Migration 004)
+            # Apply model transformation before checking overall token limits
+            # This allows automatic switching to alternative models when per-model limits are exceeded
+            transformation_applied = await self._apply_model_transformation(user_id, data, policy)
+            if transformation_applied:
+                # Model was transformed, metadata already updated in _apply_model_transformation
+                logger.info(
+                    f"Model transformation applied: {data['metadata'].get('_original_model')} → "
+                    f"{data['metadata'].get('_transformed_model')}"
+                )
+
+            # Step 3.6: Cost Limit Check (Migration 005)
+            # Check BOTH daily and monthly cost limits
+            # Only check cost for paid models (skip free models for performance)
+            model = data.get("model", "")
+            is_free_model = self._is_free_model(model)
+
+            if not is_free_model:  # Only check cost for paid models
+                use_daily_cost = policy.get("use_daily_cost_limit", False)
+                use_monthly_cost = policy.get("use_monthly_cost_limit", False)
+
+                if use_daily_cost or use_monthly_cost:
+                    today = datetime.now(timezone.utc).strftime("%Y%m%d")
+                    month = today[:6]  # "202604"
+
+                    # Check daily cost limit
+                    if use_daily_cost:
+                        current_daily_cost = await self._get_daily_cost_usage(user_id, today)
+                        data["metadata"]["_daily_cost_before"] = float(current_daily_cost)
+                        data["metadata"]["_daily_cost_limit"] = float(policy.get("daily_cost_limit", 0.0))
+
+                        await self._check_cost_limit(user_id, current_daily_cost, policy, data, "daily")
+
+                    # Check monthly cost limit
+                    if use_monthly_cost:
+                        current_monthly_cost = await self._get_monthly_cost_usage(user_id, month)
+                        data["metadata"]["_monthly_cost_before"] = float(current_monthly_cost)
+                        data["metadata"]["_monthly_cost_limit"] = float(policy.get("monthly_cost_limit", 0.0))
+
+                        await self._check_cost_limit(user_id, current_monthly_cost, policy, data, "monthly")
+
+            # Step 3.7: PEAK State Check (Migration 005)
+            # If user is in PEAK state, apply stricter RPM limit
+            # This prevents overload during peak hours by throttling heavy users
+            if policy.get("enable_peak_detection", False):
+                peak_state, peak_reason = await redis_manager.get_peak_state(user_id)
+
+                if peak_state == "PEAK":
+                    # User is in PEAK state, apply peak_rpm_limit
+                    peak_rpm_limit = policy.get("peak_rpm_limit", 25)
+                    current_minute = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+                    peak_rpm_key = f"rpm:peak:{user_id}:{current_minute}"
+
+                    # Increment PEAK RPM counter
+                    peak_rpm_count = await redis_manager.redis.incr(peak_rpm_key)
+                    if peak_rpm_count == 1:
+                        await redis_manager.redis.expire(peak_rpm_key, 60)
+
+                    # Check if exceeded PEAK RPM limit
+                    if peak_rpm_count > peak_rpm_limit:
+                        raise HTTPException(
+                            status_code=429,
+                            detail=(
+                                f"You are currently in PEAK state due to high system load. "
+                                f"Limited to {peak_rpm_limit} requests per minute. "
+                                f"Reason: {peak_reason.get('reason', 'system_overload')}"
+                            )
+                        )
+
+                    # Add PEAK metadata for logging
+                    data["metadata"]["_peak_state"] = "PEAK"
+                    data["metadata"]["_peak_rpm_count"] = peak_rpm_count
+                    data["metadata"]["_peak_rpm_limit"] = peak_rpm_limit
+                    data["metadata"]["_peak_reason"] = peak_reason
+
+                    logger.debug(
+                        f"PEAK RPM check: user={user_id}, requests={peak_rpm_count}/{peak_rpm_limit}, "
+                        f"reason={peak_reason.get('reason', 'unknown')}"
+                    )
+                else:
+                    # User in NORMAL state
+                    data["metadata"]["_peak_state"] = "NORMAL"
+
+            # Step 4: Token Limit Check (existing)
             # Check if limit exceeded
             if daily_limit > 0 and current_usage >= daily_limit:
                 logger.warning(
@@ -320,10 +404,11 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                         detail=f"Daily token limit exceeded. Used: {current_usage:,}, Limit: {daily_limit:,}"
                     )
 
-            # Store current usage for logging
+            # Store current usage and policy for logging and PEAK evaluation
             data["metadata"]["_usage_before"] = current_usage
             data["metadata"]["_daily_limit"] = daily_limit
             data["metadata"]["_policy_mode"] = mode
+            data["metadata"]["_policy"] = policy  # For PEAK evaluation in post_call
 
             logger.debug(f"Request authorized: user={user_id}, usage={current_usage}/{daily_limit}, mode={mode}")
             return data
@@ -412,6 +497,102 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             today = datetime.now(timezone.utc).strftime("%Y%m%d")
             await redis_manager.increment_usage("daily", user_id, total_tokens)
 
+            # Step 1.5: Increment per-model usage tracking (Migration 004)
+            # Track usage for model transformation feature
+            model_transformed = metadata.get("_model_transformed", False)
+            transformation_period = metadata.get("_transformation_period")
+            transformation_period_key = metadata.get("_transformation_period_key")
+
+            # Determine which model to track (transformed or original)
+            model_to_track = kwargs.get("model", "")
+
+            # Only track if transformation is enabled (indicated by presence of transformation metadata)
+            if transformation_period and transformation_period_key and model_to_track:
+                try:
+                    new_model_usage = await self._increment_model_usage(
+                        user_id,
+                        model_to_track,
+                        total_tokens,
+                        transformation_period,
+                        transformation_period_key
+                    )
+                    logger.debug(
+                        f"Model usage tracked: user={user_id}, model={model_to_track}, "
+                        f"tokens={total_tokens}, new_usage={new_model_usage}, "
+                        f"period={transformation_period}"
+                    )
+                except Exception as e:
+                    logger.error(f"Error tracking model usage: {e}")
+                    # Fail-open: Don't block on tracking errors
+
+            # Step 1.6: Calculate and track cost (Migration 005)
+            model = kwargs.get("model", "")
+
+            # Calculate cost
+            try:
+                cost_usd = await self._calculate_request_cost(
+                    model=model,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    response_obj=response_obj
+                )
+            except Exception as e:
+                # Fail-closed for paid models, fail-open for free models
+                if self._is_free_model(model):
+                    logger.warning(f"Cost calculation failed for free model {model}: {e}")
+                    cost_usd = 0.0
+                else:
+                    logger.error(f"Cost calculation CRITICAL failure for paid model {model}: {e}")
+                    raise  # Block request (fail-closed for paid models)
+
+            # Track cost in Redis (skip if free model)
+            if cost_usd > 0.0:
+                today = datetime.now(timezone.utc).strftime("%Y%m%d")
+                await redis_manager.increment_cost(user_id, cost_usd, today)
+
+                logger.debug(
+                    f"Cost tracked: user={user_id}, model={model}, "
+                    f"cost=${cost_usd:.6f}, tokens={total_tokens}"
+                )
+
+            # Add cost to metadata for logging
+            metadata["_request_cost_usd"] = float(cost_usd)
+            metadata["_cost_per_1k_tokens"] = float(cost_usd / total_tokens * 1000) if total_tokens > 0 else 0.0
+
+            # Step 1.7: TTFT (Time To First Token) measurement (Migration 005)
+            # TTFT is used as system load indicator for PEAK state detection
+            ttft_seconds = None
+            try:
+                # For streaming responses, LiteLLM captures first token time
+                if hasattr(response_obj, "created"):
+                    # Calculate TTFT: first token time - request start time
+                    created_timestamp = float(response_obj.created)
+                    request_start_timestamp = start_time.timestamp() if isinstance(start_time, datetime) else float(start_time)
+                    ttft_seconds = created_timestamp - request_start_timestamp
+
+                    # Sanity check: TTFT should be positive and reasonable (< 60s)
+                    if ttft_seconds > 0 and ttft_seconds < 60:
+                        # Store TTFT in Redis sorted set for percentile calculation
+                        import uuid
+                        request_id = str(uuid.uuid4())
+                        minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+
+                        await redis_manager.add_ttft_measurement(
+                            ttft_seconds=ttft_seconds,
+                            request_id=request_id,
+                            minute_key=minute_key
+                        )
+
+                        metadata["_ttft_seconds"] = float(ttft_seconds)
+                        logger.debug(f"TTFT measured: {ttft_seconds:.3f}s for user={user_id}, model={model}")
+                    else:
+                        logger.warning(f"Invalid TTFT: {ttft_seconds}s (expected 0-60s)")
+                        ttft_seconds = None
+
+            except Exception as e:
+                logger.warning(f"TTFT measurement failed: {e}")
+                # Fail-open: TTFT is for optimization, not critical
+
             # Step 2: Emit JSON log to stdout (Vector will collect)
             await self._emit_usage_log(
                 user_id=user_id,
@@ -467,6 +648,23 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                     }
                 )
 
+            # Step 5: PEAK state evaluation (Migration 005)
+            # Evaluate if user should enter/exit PEAK state based on TTFT percentile
+            # This runs asynchronously and doesn't block the response
+            if ttft_seconds is not None:
+                policy = metadata.get("_policy", {})
+                if policy.get("enable_peak_detection", False):
+                    try:
+                        await self._evaluate_peak_state(
+                            user_id=user_id,
+                            policy=policy,
+                            total_tokens=total_tokens,
+                            today=today
+                        )
+                    except Exception as e:
+                        logger.warning(f"PEAK evaluation failed for user={user_id}: {e}")
+                        # Fail-open: PEAK evaluation is optimization, not critical
+
             logger.debug(
                 f"Usage logged: user={user_id}, tokens={total_tokens}, "
                 f"latency={(end_time - start_time).total_seconds()*1000:.1f}ms"
@@ -475,6 +673,750 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
         except Exception as e:
             logger.error(f"Error in async_log_success_event: {e}", exc_info=True)
             # Fail-open: Don't block successful responses due to logging errors
+
+    # ========================================================================
+    # Model Transformation Methods (Migration 004)
+    # ========================================================================
+
+    async def _get_period_key(self, period_type: str) -> str:
+        """
+        Generate Redis key suffix for model usage tracking.
+
+        Args:
+            period_type: 'daily', 'weekly', or 'monthly'
+
+        Returns:
+            Period key string (e.g., '20260414', '2026W15', '202604')
+        """
+        now = datetime.now(timezone.utc)
+
+        if period_type == 'daily':
+            # Format: YYYYMMDD
+            return now.strftime('%Y%m%d')
+
+        elif period_type == 'weekly':
+            # Format: YYYYWNN (ISO week number, Monday-based)
+            week_num = now.isocalendar()[1]
+            return f"{now.year}W{week_num:02d}"
+
+        elif period_type == 'monthly':
+            # Format: YYYYMM
+            return now.strftime('%Y%m')
+
+        else:
+            logger.warning(f"Invalid period_type: {period_type}, defaulting to daily")
+            return now.strftime('%Y%m%d')
+
+    async def _get_model_usage(self, user_id: str, model: str, period_type: str, period_key: str) -> int:
+        """
+        Get current token usage for specific model from Redis Hash.
+
+        Args:
+            user_id: User identifier
+            model: Model name (e.g., 'claude-3-5-sonnet')
+            period_type: 'daily', 'weekly', or 'monthly'
+            period_key: Redis key suffix (e.g., '20260414')
+
+        Returns:
+            Current token usage for the model
+
+        Redis Key Format:
+            model_tokens:{user_id}:{period_key} → HASH {model: tokens}
+        """
+        redis_key = f"model_tokens:{user_id}:{period_key}"
+
+        try:
+            # Get usage from Redis Hash
+            usage_str = await redis_manager.redis.hget(redis_key, model)
+
+            if usage_str is not None:
+                return int(usage_str)
+            else:
+                # Model not found in hash, return 0
+                return 0
+
+        except Exception as e:
+            logger.error(f"Error getting model usage from Redis: {e}")
+            return 0  # Fail-open
+
+    async def _increment_model_usage(
+        self,
+        user_id: str,
+        model: str,
+        tokens: int,
+        period_type: str,
+        period_key: str
+    ) -> int:
+        """
+        Increment model token usage in Redis Hash.
+
+        Args:
+            user_id: User identifier
+            model: Model name
+            tokens: Tokens to add
+            period_type: 'daily', 'weekly', or 'monthly'
+            period_key: Redis key suffix
+
+        Returns:
+            New total usage for the model
+        """
+        redis_key = f"model_tokens:{user_id}:{period_key}"
+
+        try:
+            # Increment usage in Hash
+            new_usage = await redis_manager.redis.hincrby(redis_key, model, tokens)
+
+            # Set expiration on first increment
+            # TTL: daily=2 days, weekly=8 days, monthly=32 days
+            ttl_map = {
+                'daily': 2 * 24 * 3600,    # 2 days
+                'weekly': 8 * 24 * 3600,   # 8 days
+                'monthly': 32 * 24 * 3600  # 32 days
+            }
+            ttl = ttl_map.get(period_type, 2 * 24 * 3600)
+
+            # Set TTL if this is the first key in the hash
+            if new_usage == tokens:
+                await redis_manager.redis.expire(redis_key, ttl)
+
+            return new_usage
+
+        except Exception as e:
+            logger.error(f"Error incrementing model usage in Redis: {e}")
+            return 0  # Fail-open
+
+    async def _get_available_model_from_chain(
+        self,
+        user_id: str,
+        transformation_chain: list,
+        model_token_limits: dict,
+        period_type: str,
+        period_key: str,
+        requested_model: str
+    ) -> Optional[str]:
+        """
+        Find the first available model in transformation chain that is under limit.
+
+        Args:
+            user_id: User identifier
+            transformation_chain: Ordered list of models ["claude-3-5-sonnet", "gpt-4", "claude-3-haiku"]
+            model_token_limits: Model limits {"claude-3-5-sonnet": 1000000, "gpt-4": 500000, "claude-3-haiku": null}
+            period_type: 'daily', 'weekly', or 'monthly'
+            period_key: Redis key suffix
+            requested_model: Originally requested model
+
+        Returns:
+            Available model name, or None if all models exceeded
+        """
+        # If chain is empty, return requested model (no transformation)
+        if not transformation_chain or len(transformation_chain) == 0:
+            return requested_model
+
+        # Try each model in chain
+        for model in transformation_chain:
+            # Get limit for this model
+            limit = model_token_limits.get(model)
+
+            # Check if unlimited (null or 0)
+            if limit is None or limit == 0:
+                logger.info(f"Model {model} is unlimited, using it")
+                return model
+
+            # Check current usage
+            current_usage = await self._get_model_usage(user_id, model, period_type, period_key)
+
+            if current_usage < limit:
+                logger.info(
+                    f"Model {model} is under limit: {current_usage}/{limit} tokens, using it"
+                )
+                return model
+            else:
+                logger.debug(
+                    f"Model {model} exceeded limit: {current_usage}/{limit} tokens, trying next"
+                )
+
+        # All models in chain exceeded limits
+        logger.warning(
+            f"All models in transformation chain exceeded limits: chain={transformation_chain}"
+        )
+        return None
+
+    async def _apply_model_transformation(
+        self,
+        user_id: str,
+        data: Dict[str, Any],
+        policy: Dict[str, Any]
+    ) -> bool:
+        """
+        Apply model transformation based on policy.
+
+        Args:
+            user_id: User identifier
+            data: Request data (will be modified if transformation occurs)
+            policy: User policy with model transformation settings
+
+        Returns:
+            True if transformation was applied, False otherwise
+        """
+        # Check if model transformation is enabled
+        if not policy.get("enable_model_transformation", False):
+            return False
+
+        # Get transformation settings
+        model_token_limits = policy.get("model_token_limits", {})
+        transformation_chain = policy.get("transformation_chain", [])
+        period_type = policy.get("model_limit_period", "daily")
+
+        # If no limits or chain configured, skip transformation
+        if not model_token_limits or not transformation_chain:
+            return False
+
+        # Get period key
+        period_key = await self._get_period_key(period_type)
+
+        # Get requested model
+        requested_model = data.get("model", "")
+
+        # Find available model in chain
+        available_model = await self._get_available_model_from_chain(
+            user_id,
+            transformation_chain,
+            model_token_limits,
+            period_type,
+            period_key,
+            requested_model
+        )
+
+        # If no model available (all exceeded), return False to let other logic handle it
+        if available_model is None:
+            logger.warning(
+                f"No available model in transformation chain for user={user_id}"
+            )
+            return False
+
+        # If available model is different from requested, apply transformation
+        if available_model != requested_model:
+            logger.info(
+                f"Model transformation: {requested_model} → {available_model} "
+                f"(user={user_id}, period={period_type})"
+            )
+
+            # Modify request data
+            data["model"] = available_model
+
+            # Add transformation metadata
+            if "metadata" not in data:
+                data["metadata"] = {}
+
+            data["metadata"]["_model_transformed"] = True
+            data["metadata"]["_original_model"] = requested_model
+            data["metadata"]["_transformed_model"] = available_model
+            data["metadata"]["_transformation_period"] = period_type
+            data["metadata"]["_transformation_period_key"] = period_key
+
+            return True
+
+        # No transformation needed (requested model is available)
+        return False
+
+    # ========================================================================
+    # Cost Calculation and Tracking Methods (Migration 005)
+    # ========================================================================
+
+    def _is_free_model(self, model: str) -> bool:
+        """
+        Check if model is free (cost=0.0).
+
+        Free models skip cost tracking for performance optimization.
+
+        Args:
+            model: Model name (e.g., "llama3.1-8b")
+
+        Returns:
+            True if model is free, False if paid
+        """
+        FREE_MODELS = {
+            "llama3.1-8b",
+            "llama3.1-70b",
+            "mistral-7b",
+        }
+        return model in FREE_MODELS
+
+    def _get_model_cost_from_config(self, model: str) -> tuple[float, float]:
+        """
+        Get model cost from config as fallback when LiteLLM fails.
+
+        Args:
+            model: Model name
+
+        Returns:
+            (input_cost_per_token, output_cost_per_token) in USD
+            (0.0, 0.0) if model not found or free
+        """
+        # Model pricing (sync with config.yaml and Migration 005 SQL)
+        MODEL_COSTS = {
+            # Anthropic Claude
+            "claude-3-5-sonnet-20241022": (3.0e-06, 1.5e-05),
+            "claude-3-5-haiku-20241022": (8.0e-07, 4.0e-06),
+            "claude-3-haiku-20240307": (2.5e-07, 1.25e-06),
+            "claude-3-opus-20240229": (1.5e-05, 7.5e-05),
+            "claude-3-sonnet-20240229": (3.0e-06, 1.5e-05),
+            # Free models
+            "llama3.1-8b": (0.0, 0.0),
+            "llama3.1-70b": (0.0, 0.0),
+            "mistral-7b": (0.0, 0.0),
+        }
+
+        return MODEL_COSTS.get(model, (0.0, 0.0))
+
+    async def _calculate_request_cost(
+        self,
+        model: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        response_obj: Any = None
+    ) -> float:
+        """
+        Calculate cost of LLM request in USD.
+
+        Strategy:
+        1. Try LiteLLM's completion_cost() (most accurate)
+        2. Fallback to manual calculation from config
+        3. Error handling:
+           - Free models: Fail-open (return 0.0)
+           - Paid models: Fail-closed (raise exception)
+
+        Args:
+            model: Model name
+            prompt_tokens: Input token count
+            completion_tokens: Output token count
+            response_obj: LiteLLM response object (optional)
+
+        Returns:
+            Cost in USD (float)
+
+        Raises:
+            Exception: For paid models if cost calculation fails (fail-closed)
+        """
+        try:
+            # Strategy 1: LiteLLM completion_cost (preferred)
+            if response_obj is not None:
+                try:
+                    import litellm
+                    cost = litellm.completion_cost(
+                        completion_response=response_obj,
+                        model=model
+                    )
+                    if cost is not None and cost >= 0:
+                        logger.debug(f"Cost from LiteLLM: ${cost:.6f} (model={model})")
+                        return float(cost)
+                except Exception as e:
+                    logger.warning(f"LiteLLM completion_cost failed for {model}: {e}")
+
+            # Strategy 2: Manual calculation from config
+            input_cost_per_token, output_cost_per_token = self._get_model_cost_from_config(model)
+
+            if input_cost_per_token == 0.0 and output_cost_per_token == 0.0:
+                # Free model
+                logger.debug(f"Free model detected: {model} (cost=0.0)")
+                return 0.0
+
+            cost = (prompt_tokens * input_cost_per_token) + (completion_tokens * output_cost_per_token)
+            logger.debug(
+                f"Cost from config: ${cost:.6f} (model={model}, "
+                f"prompt={prompt_tokens}*{input_cost_per_token:.8f}, "
+                f"completion={completion_tokens}*{output_cost_per_token:.8f})"
+            )
+            return cost
+
+        except Exception as e:
+            # Fail-closed for paid models, fail-open for free models
+            if self._is_free_model(model):
+                logger.warning(f"Cost calculation failed for free model {model}: {e}")
+                return 0.0
+            else:
+                logger.error(
+                    f"CRITICAL: Cost calculation failed for paid model {model}: {e}",
+                    exc_info=True
+                )
+                raise  # Fail-closed: Block request for paid models
+
+    async def _get_daily_cost_usage(self, user_id: str, date_str: str) -> float:
+        """
+        Get daily cost usage with Cold Start handling.
+
+        Returns: current cost in USD (float)
+        """
+        cost_key = f"cost:daily:{user_id}:{date_str}"
+
+        # Try Redis first
+        cost = await redis_manager.get_daily_cost(user_id, date_str)
+        if cost > 0:
+            return cost
+
+        # Cold Start: Initialize from 0.0 (start tracking from now)
+        logger.debug(f"Cost Cold Start: Initializing cost key for {user_id} on {date_str}")
+
+        # Distributed lock (same pattern as token Cold Start)
+        lock_key = f"lock:{cost_key}"
+        lock_value = str(uuid.uuid4())
+        lock_acquired = await redis_manager.redis.set(
+            lock_key, lock_value, nx=True, ex=self.cold_start_lock_ttl
+        )
+
+        if not lock_acquired:
+            # Wait for initialization
+            for attempt in range(6):
+                await asyncio.sleep(0.05)
+                cost = await redis_manager.get_daily_cost(user_id, date_str)
+                if cost >= 0:  # Key exists (even if 0.0)
+                    logger.debug(f"Cost Cold Start wait success after {(attempt+1)*50}ms")
+                    return cost
+
+            logger.warning(f"Cost Cold Start timeout for {cost_key}")
+            return 0.0
+
+        try:
+            # Initialize cost key with 0.0
+            await redis_manager.initialize_cost_key_with_expiration(
+                user_id, 0.0, date_str
+            )
+            return 0.0
+
+        finally:
+            # Release lock
+            lua_script = """
+            if redis.call("get", KEYS[1]) == ARGV[1] then
+                return redis.call("del", KEYS[1])
+            else
+                return 0
+            end
+            """
+            try:
+                await redis_manager.redis.eval(lua_script, 1, lock_key, lock_value)
+            except Exception as e:
+                logger.error(f"Error releasing cost lock {lock_key}: {e}")
+
+    async def _get_monthly_cost_usage(self, user_id: str, month_str: str) -> float:
+        """
+        Get monthly cost usage from Redis.
+
+        Returns: current cost in USD (float)
+        """
+        return await redis_manager.get_monthly_cost(user_id, month_str)
+
+    async def _check_cost_limit(
+        self,
+        user_id: str,
+        current_cost: float,
+        policy: Dict[str, Any],
+        data: Dict[str, Any],
+        limit_type: str  # "daily" or "monthly"
+    ) -> bool:
+        """
+        Check if user has exceeded cost limit and apply action.
+
+        Args:
+            user_id: User identifier
+            current_cost: Current cost usage in USD
+            policy: User policy dict
+            data: Request data (will be modified if fallback applied)
+            limit_type: "daily" or "monthly"
+
+        Returns:
+            True if limit exceeded and action taken
+            False if under limit or no cost limit configured
+
+        Raises:
+            HTTPException: If limit exceeded and action is BLOCK
+        """
+        if limit_type == "daily":
+            use_limit = policy.get("use_daily_cost_limit", False)
+            cost_limit = policy.get("daily_cost_limit", 0.0)
+        else:  # monthly
+            use_limit = policy.get("use_monthly_cost_limit", False)
+            cost_limit = policy.get("monthly_cost_limit", 0.0)
+
+        if not use_limit or not cost_limit or cost_limit <= 0:
+            # No cost limit configured
+            return False
+
+        if current_cost < cost_limit:
+            # Under limit
+            return False
+
+        # Cost limit exceeded
+        cost_over_limit_action = policy.get("cost_over_limit_action", "INHERIT_TOKEN")
+
+        logger.warning(
+            f"{limit_type.capitalize()} cost limit exceeded: user={user_id}, "
+            f"cost=${current_cost:.4f}, limit=${cost_limit:.4f}, "
+            f"action={cost_over_limit_action}"
+        )
+
+        # Determine action
+        if cost_over_limit_action == "INHERIT_TOKEN":
+            # Use same action as token limit
+            cost_over_limit_action = policy.get("over_limit_action", "BLOCK")
+
+        if cost_over_limit_action == "BLOCK":
+            raise HTTPException(
+                status_code=429,
+                detail=f"{limit_type.capitalize()} cost limit exceeded. Spent: ${current_cost:.2f}, Limit: ${cost_limit:.2f}. Resets at {'midnight' if limit_type == 'daily' else 'month start'} UTC."
+            )
+
+        elif cost_over_limit_action == "FALLBACK_FREE":
+            # Switch to free model
+            FREE_MODELS = ["llama3.1-8b", "llama3.1-70b", "mistral-7b"]
+            original_model = data.get("model", "")
+
+            # Use first available free model
+            fallback_model = FREE_MODELS[0]  # Default to llama3.1-8b
+
+            logger.info(
+                f"Cost limit fallback: {original_model} → {fallback_model} "
+                f"(user={user_id}, {limit_type} cost=${current_cost:.2f}/${cost_limit:.2f})"
+            )
+
+            data["model"] = fallback_model
+            data["metadata"]["_cost_fallback_applied"] = True
+            data["metadata"]["_original_model_cost"] = original_model
+            data["metadata"][f"_{limit_type}_cost_current"] = float(current_cost)
+            data["metadata"][f"_{limit_type}_cost_limit"] = float(cost_limit)
+
+            return True
+
+        elif cost_over_limit_action == "RPM_THROTTLE":
+            # RPM throttling
+            current_minute = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+            rpm_key = f"rpm:cost:{user_id}:{current_minute}"
+            rpm_limit = policy.get("rpm_limit", self.default_rpm_limit)
+
+            rpm_count = await redis_manager.redis.incr(rpm_key)
+            if rpm_count == 1:
+                await redis_manager.redis.expire(rpm_key, 60)
+
+            if rpm_count > rpm_limit:
+                raise HTTPException(
+                    status_code=429,
+                    detail=(
+                        f"{limit_type.capitalize()} cost limit (${cost_limit:.2f}) exceeded. "
+                        f"Currently limited to {rpm_limit} requests per minute. "
+                        f"Resets at {'midnight' if limit_type == 'daily' else 'month start'} UTC."
+                    )
+                )
+
+            logger.info(f"Cost RPM throttling: user={user_id}, requests={rpm_count}/{rpm_limit}")
+            data["metadata"]["_cost_rpm_throttled"] = True
+            data["metadata"]["_cost_rpm_count"] = rpm_count
+
+            return True
+
+        # Unknown action, default to BLOCK
+        raise HTTPException(
+            status_code=429,
+            detail=f"{limit_type.capitalize()} cost limit exceeded. Spent: ${current_cost:.2f}, Limit: ${cost_limit:.2f}"
+        )
+
+    # ========================================================================
+    # PEAK State Evaluation (Migration 005)
+    # ========================================================================
+
+    async def _evaluate_peak_state(
+        self,
+        user_id: str,
+        policy: Dict[str, Any],
+        total_tokens: int,
+        today: str
+    ):
+        """
+        Evaluate if user should enter/exit PEAK state based on 4-AND condition.
+
+        4-AND Condition for PEAK Entry:
+        1. Time Window: Current time is within peak_time_start and peak_time_end
+        2. Token Cap: User has consumed > daily_token_cap tokens today
+        3. TTFT Threshold: p75 TTFT > ttft_enter_sec (system overload detected)
+        4. Minimum Samples: At least min_ttft_samples measurements in current minute
+
+        PEAK Exit (Hysteresis):
+        - Exit when p75 TTFT < ttft_exit_sec (system recovered)
+        - Or after 3 consecutive minutes with low samples (< min_ttft_samples)
+
+        Args:
+            user_id: User identifier
+            policy: User policy with PEAK configuration
+            total_tokens: Tokens used in this request
+            today: Date string (YYYYMMDD)
+        """
+        try:
+            # Evaluation guard: Don't evaluate more than once per minute per user
+            # This prevents evaluation spam and reduces Redis load
+            can_evaluate = await redis_manager.check_evaluation_guard(user_id, guard_seconds=60)
+            if not can_evaluate:
+                logger.debug(f"PEAK evaluation skipped (guard active): user={user_id}")
+                return
+
+            # Extract PEAK policy parameters
+            peak_time_start = policy.get("peak_time_start", "00:00")  # HH:MM
+            peak_time_end = policy.get("peak_time_end", "00:00")
+            ttft_percentile = policy.get("ttft_percentile", 75)
+            ttft_enter_sec = policy.get("ttft_enter_sec", 5.0)
+            ttft_exit_sec = policy.get("ttft_exit_sec", 2.0)
+            daily_token_cap = policy.get("daily_token_cap")
+            min_ttft_samples = policy.get("min_ttft_samples", 10)
+
+            # Get current PEAK state
+            current_state, current_reason = await redis_manager.get_peak_state(user_id)
+            is_currently_peak = (current_state == "PEAK")
+
+            # Condition 1: Time Window Check
+            # Check if current time (KST) is within peak hours
+            from datetime import datetime, timezone, timedelta
+            kst = timezone(timedelta(hours=9))
+            now_kst = datetime.now(kst)
+            current_time_str = now_kst.strftime("%H:%M")
+
+            # Parse peak_time_start and peak_time_end
+            start_hour, start_min = map(int, peak_time_start.split(":"))
+            end_hour, end_min = map(int, peak_time_end.split(":"))
+
+            # Convert to minutes since midnight for comparison
+            current_minutes = now_kst.hour * 60 + now_kst.minute
+            start_minutes = start_hour * 60 + start_min
+            end_minutes = end_hour * 60 + end_min
+
+            # Handle case where time window is disabled (00:00 to 00:00)
+            if start_minutes == 0 and end_minutes == 0:
+                in_time_window = True  # Always evaluate (no time restriction)
+            elif start_minutes <= end_minutes:
+                # Normal case: 09:00 to 18:00
+                in_time_window = start_minutes <= current_minutes <= end_minutes
+            else:
+                # Wrap-around case: 22:00 to 02:00 (next day)
+                in_time_window = current_minutes >= start_minutes or current_minutes <= end_minutes
+
+            if not in_time_window:
+                logger.debug(
+                    f"PEAK evaluation skipped (outside time window): user={user_id}, "
+                    f"time={current_time_str}, window={peak_time_start}-{peak_time_end}"
+                )
+                return
+
+            # Condition 2: Token Cap Check
+            # Only users who have consumed significant tokens are PEAK candidates
+            if daily_token_cap is not None and daily_token_cap > 0:
+                current_daily_tokens = await redis_manager.get_daily_usage(user_id, today)
+                if current_daily_tokens < daily_token_cap:
+                    logger.debug(
+                        f"PEAK evaluation skipped (below token cap): user={user_id}, "
+                        f"tokens={current_daily_tokens}/{daily_token_cap}"
+                    )
+                    return
+
+            # Condition 3 & 4: TTFT Threshold and Minimum Samples
+            # Get current TTFT percentile from Redis sorted set
+            minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+            ttft_value, sample_count = await redis_manager.get_ttft_percentile(
+                percentile=ttft_percentile,
+                minute_key=minute_key
+            )
+
+            # Condition 4: Check minimum samples
+            if sample_count < min_ttft_samples:
+                # Not enough samples for reliable percentile
+                if is_currently_peak:
+                    # User is in PEAK state, check for exit via low sample streak
+                    streak = await redis_manager.increment_low_sample_streak(user_id)
+                    if streak >= 3:
+                        # Exit PEAK after 3 consecutive minutes with low samples
+                        await redis_manager.set_peak_state(
+                            user_id=user_id,
+                            state="NORMAL",
+                            reason={
+                                "reason": "low_sample_streak",
+                                "streak": streak,
+                                "samples": sample_count,
+                                "min_required": min_ttft_samples
+                            },
+                            ttl=86400  # 24 hours
+                        )
+                        logger.info(
+                            f"PEAK → NORMAL: user={user_id}, reason=low_sample_streak, "
+                            f"streak={streak}, samples={sample_count}"
+                        )
+                    else:
+                        logger.debug(
+                            f"PEAK state maintained (low samples): user={user_id}, "
+                            f"streak={streak}/3, samples={sample_count}"
+                        )
+                else:
+                    logger.debug(
+                        f"PEAK evaluation skipped (insufficient samples): user={user_id}, "
+                        f"samples={sample_count}/{min_ttft_samples}"
+                    )
+                return
+
+            # Reset low sample streak (we have enough samples now)
+            if is_currently_peak:
+                await redis_manager.reset_low_sample_streak(user_id)
+
+            # Condition 3: TTFT Threshold Check (with hysteresis)
+            if is_currently_peak:
+                # User in PEAK state → Check exit threshold (hysteresis)
+                if ttft_value < ttft_exit_sec:
+                    # System recovered, exit PEAK state
+                    await redis_manager.set_peak_state(
+                        user_id=user_id,
+                        state="NORMAL",
+                        reason={
+                            "reason": "ttft_below_exit_threshold",
+                            "ttft_p75": ttft_value,
+                            "exit_threshold": ttft_exit_sec,
+                            "samples": sample_count
+                        },
+                        ttl=86400
+                    )
+                    logger.info(
+                        f"PEAK → NORMAL: user={user_id}, TTFT p{ttft_percentile}={ttft_value:.3f}s "
+                        f"< exit_threshold={ttft_exit_sec}s, samples={sample_count}"
+                    )
+                else:
+                    logger.debug(
+                        f"PEAK state maintained: user={user_id}, TTFT p{ttft_percentile}={ttft_value:.3f}s, "
+                        f"exit_threshold={ttft_exit_sec}s"
+                    )
+            else:
+                # User in NORMAL state → Check entry threshold
+                if ttft_value > ttft_enter_sec:
+                    # System overload detected, enter PEAK state
+                    peak_users_count = await redis_manager.get_peak_users_count()
+
+                    await redis_manager.set_peak_state(
+                        user_id=user_id,
+                        state="PEAK",
+                        reason={
+                            "reason": "ttft_above_enter_threshold",
+                            "ttft_p75": ttft_value,
+                            "enter_threshold": ttft_enter_sec,
+                            "samples": sample_count,
+                            "peak_users_count": peak_users_count + 1
+                        },
+                        ttl=86400
+                    )
+                    logger.warning(
+                        f"NORMAL → PEAK: user={user_id}, TTFT p{ttft_percentile}={ttft_value:.3f}s "
+                        f"> enter_threshold={ttft_enter_sec}s, samples={sample_count}, "
+                        f"total_peak_users={peak_users_count + 1}"
+                    )
+                else:
+                    logger.debug(
+                        f"NORMAL state maintained: user={user_id}, TTFT p{ttft_percentile}={ttft_value:.3f}s, "
+                        f"enter_threshold={ttft_enter_sec}s"
+                    )
+
+        except Exception as e:
+            logger.error(f"PEAK evaluation error for user={user_id}: {e}", exc_info=True)
+            # Fail-open: Don't crash on evaluation errors
 
     # ========================================================================
     # Helper Methods
@@ -754,6 +1696,15 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             if isinstance(allowed_routes, str):
                 allowed_routes = json.loads(allowed_routes)
 
+            # Parse model transformation fields from JSONB
+            model_token_limits = db_policy.get("model_token_limits", {})
+            transformation_chain = db_policy.get("transformation_chain", [])
+
+            if isinstance(model_token_limits, str):
+                model_token_limits = json.loads(model_token_limits)
+            if isinstance(transformation_chain, str):
+                transformation_chain = json.loads(transformation_chain)
+
             # Transform database format to callback format
             policy = {
                 "daily_limit": db_policy.get("daily_token_limit", 0),
@@ -770,6 +1721,11 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 "allowed_models": allowed_models or [],
                 "allowed_routes": allowed_routes or [],
                 "role": db_policy.get("role", "user"),
+                # Model transformation fields (Migration 004)
+                "model_token_limits": model_token_limits or {},
+                "transformation_chain": transformation_chain or [],
+                "model_limit_period": db_policy.get("model_limit_period", "daily"),
+                "enable_model_transformation": db_policy.get("enable_model_transformation", False),
             }
 
             # Cache for 10 minutes
@@ -858,6 +1814,15 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             if isinstance(allowed_routes, str):
                 allowed_routes = json.loads(allowed_routes)
 
+            # Parse model transformation fields
+            model_token_limits = policy_details.get("model_token_limits", {})
+            transformation_chain = policy_details.get("transformation_chain", [])
+
+            if isinstance(model_token_limits, str):
+                model_token_limits = json.loads(model_token_limits)
+            if isinstance(transformation_chain, str):
+                transformation_chain = json.loads(transformation_chain)
+
             # Build policy dict
             policy = {
                 "daily_limit": policy_details.get("daily_token_limit", 0),
@@ -866,6 +1831,11 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 "rpm_limit": self.default_rpm_limit,
                 "allowed_models": allowed_models or [],
                 "allowed_routes": allowed_routes or [],
+                # Model transformation fields (Migration 004)
+                "model_token_limits": model_token_limits or {},
+                "transformation_chain": transformation_chain or [],
+                "model_limit_period": policy_details.get("model_limit_period", "daily"),
+                "enable_model_transformation": policy_details.get("enable_model_transformation", False),
             }
 
             # Cache for 10 minutes
@@ -1039,6 +2009,15 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 # Telemetry info (for ROI analytics: LOC per dollar)
                 "loc_added": metadata.get("_loc_added", 0),
                 "loc_deleted": metadata.get("_loc_deleted", 0),
+                # Cost tracking info (Migration 005)
+                "request_cost_usd": metadata.get("_request_cost_usd", 0.0),
+                "cost_per_1k_tokens": metadata.get("_cost_per_1k_tokens", 0.0),
+                "daily_cost_before": metadata.get("_daily_cost_before", 0.0),
+                "monthly_cost_before": metadata.get("_monthly_cost_before", 0.0),
+                "daily_cost_limit": metadata.get("_daily_cost_limit", 0.0),
+                "monthly_cost_limit": metadata.get("_monthly_cost_limit", 0.0),
+                "cost_fallback_applied": metadata.get("_cost_fallback_applied", False),
+                "cost_rpm_throttled": metadata.get("_cost_rpm_throttled", False),
             },
         }
 

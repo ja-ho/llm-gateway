@@ -147,26 +147,39 @@ class ClickHouseAnalyticsWorker:
     def transform_llm_usage(self, event: Dict[str, Any]) -> Dict[str, Any]:
         """Transform llm_usage event for ClickHouse."""
         metadata = event.get("metadata", {})
-        tokens = event.get("tokens", {})
+
+        # Token fields are already flattened by Vector (not in nested object)
+        # Vector transforms: .tokens.prompt -> .prompt_tokens, then deletes .tokens
+        # So we read directly from event, not from tokens object
+        prompt_tokens = event.get("prompt_tokens", 0)
+        completion_tokens = event.get("completion_tokens", 0)
+        total_tokens = event.get("total_tokens", 0)
+
+        # Fallback: If Vector didn't flatten (old data or direct Kafka), try nested object
+        if total_tokens == 0 and "tokens" in event:
+            tokens = event.get("tokens", {})
+            prompt_tokens = tokens.get("prompt", 0)
+            completion_tokens = tokens.get("completion", 0)
+            total_tokens = tokens.get("total", 0)
 
         return {
             "timestamp": event.get("timestamp"),
             "date": event.get("timestamp", "").split("T")[0] if event.get("timestamp") else "",
             "event_type": event.get("event_type"),
             "user_id": event.get("user_id", ""),
-            "team_id": metadata.get("team_id", ""),
-            "team_name": metadata.get("team_name", ""),
+            "group_id": metadata.get("group_id", ""),
+            "group_name": metadata.get("group_name", ""),
             "role": metadata.get("role", ""),
             "agent_id": metadata.get("agent_id", ""),
             "agent_name": metadata.get("agent_name", ""),
             "agent_type": metadata.get("agent_type", ""),
             "session_id": metadata.get("session_id", ""),
             "model": event.get("model", ""),
-            "prompt_tokens": tokens.get("prompt", 0),
-            "completion_tokens": tokens.get("completion", 0),
-            "total_tokens": tokens.get("total", 0),
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
             "latency_ms": event.get("latency_ms", 0),
-            "estimated_cost": 0.0,  # Will be calculated by ClickHouse or enriched
+            "estimated_cost": event.get("estimated_cost", 0.0),  # Vector calculates this
             "policy_mode": metadata.get("policy_mode", ""),
             "fallback_applied": metadata.get("fallback_applied", False),
             "original_model": metadata.get("original_model", ""),
@@ -183,8 +196,8 @@ class ClickHouseAnalyticsWorker:
             "date": event.get("timestamp", "").split("T")[0] if event.get("timestamp") else "",
             "session_id": event.get("session_id", ""),
             "user_id": event.get("user_id", ""),
-            "team_id": metadata.get("team_id", ""),
-            "team_name": metadata.get("team_name", ""),
+            "group_id": metadata.get("group_id", ""),
+            "group_name": metadata.get("group_name", ""),
             "action": event.get("action", ""),
             "session_duration_ms": metadata.get("session_duration_ms"),
             "request_count": metadata.get("request_count"),
@@ -201,8 +214,8 @@ class ClickHouseAnalyticsWorker:
             "date": event.get("timestamp", "").split("T")[0] if event.get("timestamp") else "",
             "event_type": event.get("event_type"),
             "user_id": event.get("user_id", ""),
-            "team_id": metadata.get("team_id", ""),
-            "team_name": metadata.get("team_name", ""),
+            "group_id": metadata.get("group_id", ""),
+            "group_name": metadata.get("group_name", ""),
             "role": metadata.get("role", ""),
             "session_id": metadata.get("session_id", ""),
             "tool_name": event.get("tool_name", ""),
@@ -228,8 +241,8 @@ class ClickHouseAnalyticsWorker:
             "timestamp": event.get("timestamp"),
             "date": event.get("timestamp", "").split("T")[0] if event.get("timestamp") else "",
             "user_id": event.get("user_id", ""),
-            "team_id": metadata.get("team_id", ""),
-            "team_name": metadata.get("team_name", ""),
+            "group_id": metadata.get("group_id", ""),
+            "group_name": metadata.get("group_name", ""),
             "session_id": event.get("session_id", ""),
             "event_type": event.get("event_type"),
             "action": event.get("action", ""),

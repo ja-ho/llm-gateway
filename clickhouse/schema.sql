@@ -29,10 +29,10 @@ CREATE TABLE IF NOT EXISTS llm_gateway.llm_usage_logs (
     -- Event identification
     event_type String CODEC(ZSTD),
 
-    -- User/Team context (for filtering and aggregation)
+    -- User/Group context (for filtering and aggregation)
     user_id String CODEC(ZSTD),
-    team_id String CODEC(ZSTD),
-    team_name LowCardinality(String) CODEC(ZSTD),
+    group_id String CODEC(ZSTD),
+    group_name LowCardinality(String) CODEC(ZSTD),
     role LowCardinality(String) CODEC(ZSTD),
 
     -- Agent context (for AI agent tracking)
@@ -64,12 +64,12 @@ CREATE TABLE IF NOT EXISTS llm_gateway.llm_usage_logs (
 
 ) ENGINE = MergeTree()
 PARTITION BY toYYYYMM(date)
-ORDER BY (date, team_id, user_id, timestamp)
+ORDER BY (date, group_id, user_id, timestamp)
 SETTINGS index_granularity = 8192;
 
 -- Indexes for fast filtering
 ALTER TABLE llm_gateway.llm_usage_logs ADD INDEX IF NOT EXISTS idx_user_id user_id TYPE bloom_filter GRANULARITY 4;
-ALTER TABLE llm_gateway.llm_usage_logs ADD INDEX IF NOT EXISTS idx_team_id team_id TYPE bloom_filter GRANULARITY 4;
+ALTER TABLE llm_gateway.llm_usage_logs ADD INDEX IF NOT EXISTS idx_group_id group_id TYPE bloom_filter GRANULARITY 4;
 ALTER TABLE llm_gateway.llm_usage_logs ADD INDEX IF NOT EXISTS idx_model model TYPE bloom_filter GRANULARITY 4;
 ALTER TABLE llm_gateway.llm_usage_logs ADD INDEX IF NOT EXISTS idx_session_id session_id TYPE bloom_filter GRANULARITY 4;
 
@@ -92,8 +92,8 @@ CREATE TABLE IF NOT EXISTS llm_gateway.session_events (
     -- Session identification
     session_id String CODEC(ZSTD),
     user_id String CODEC(ZSTD),
-    team_id String CODEC(ZSTD),
-    team_name LowCardinality(String) CODEC(ZSTD),
+    group_id String CODEC(ZSTD),
+    group_name LowCardinality(String) CODEC(ZSTD),
 
     -- Event type
     action LowCardinality(String) CODEC(ZSTD),  -- session_start, session_end, session_heartbeat
@@ -136,8 +136,8 @@ CREATE TABLE IF NOT EXISTS llm_gateway.audit_events (
 
     -- User context
     user_id String CODEC(ZSTD),
-    team_id String CODEC(ZSTD),
-    team_name LowCardinality(String) CODEC(ZSTD),
+    group_id String CODEC(ZSTD),
+    group_name LowCardinality(String) CODEC(ZSTD),
     role LowCardinality(String) CODEC(ZSTD),
     session_id String CODEC(ZSTD),
 
@@ -195,8 +195,8 @@ CREATE TABLE IF NOT EXISTS llm_gateway.code_activity (
 
     -- User context
     user_id String CODEC(ZSTD),
-    team_id String CODEC(ZSTD),
-    team_name LowCardinality(String) CODEC(ZSTD),
+    group_id String CODEC(ZSTD),
+    group_name LowCardinality(String) CODEC(ZSTD),
     session_id String CODEC(ZSTD),
 
     -- Event classification
@@ -222,7 +222,7 @@ CREATE TABLE IF NOT EXISTS llm_gateway.code_activity (
 
 ) ENGINE = MergeTree()
 PARTITION BY toYYYYMM(date)
-ORDER BY (date, team_id, user_id, timestamp)
+ORDER BY (date, group_id, user_id, timestamp)
 SETTINGS index_granularity = 8192;
 
 -- Indexes
@@ -291,15 +291,15 @@ ALTER TABLE llm_gateway.llm_raw_requests MODIFY COMMENT 'Raw prompt/completion m
 -- Materialized Views for Common Aggregations
 -- ============================================================================
 
--- Daily Usage Summary (by team)
-CREATE MATERIALIZED VIEW IF NOT EXISTS llm_gateway.daily_usage_by_team_mv
+-- Daily Usage Summary (by group)
+CREATE MATERIALIZED VIEW IF NOT EXISTS llm_gateway.daily_usage_by_group_mv
 ENGINE = SummingMergeTree()
 PARTITION BY toYYYYMM(date)
-ORDER BY (date, team_id)
+ORDER BY (date, group_id)
 AS SELECT
     date,
-    team_id,
-    team_name,
+    group_id,
+    group_name,
     count() as request_count,
     sum(total_tokens) as total_tokens,
     sum(prompt_tokens) as total_prompt_tokens,
@@ -310,25 +310,25 @@ AS SELECT
     countIf(fallback_applied = 1) as fallback_count,
     avg(latency_ms) as avg_latency_ms
 FROM llm_gateway.llm_usage_logs
-GROUP BY date, team_id, team_name;
+GROUP BY date, group_id, group_name;
 
 -- Hourly Usage Summary (for real-time monitoring)
 CREATE MATERIALIZED VIEW IF NOT EXISTS llm_gateway.hourly_usage_mv
 ENGINE = SummingMergeTree()
 PARTITION BY toYYYYMM(date)
-ORDER BY (date, hour, team_id)
+ORDER BY (date, hour, group_id)
 AS SELECT
     date,
     hour,
-    team_id,
-    team_name,
+    group_id,
+    group_name,
     model,
     count() as request_count,
     sum(total_tokens) as total_tokens,
     sum(estimated_cost) as total_cost,
     avg(latency_ms) as avg_latency_ms
 FROM llm_gateway.llm_usage_logs
-GROUP BY date, hour, team_id, team_name, model;
+GROUP BY date, hour, group_id, group_name, model;
 
 -- Session Summary (aggregated from session_events)
 CREATE MATERIALIZED VIEW IF NOT EXISTS llm_gateway.session_summary_mv
@@ -338,15 +338,15 @@ ORDER BY (date, user_id)
 AS SELECT
     date,
     user_id,
-    team_id,
-    team_name,
+    group_id,
+    group_name,
     countIf(action = 'session_start') as session_count,
     avg(session_duration_ms) as avg_session_duration_ms,
     sum(request_count) as total_requests,
     sum(total_tokens) as total_tokens
 FROM llm_gateway.session_events
 WHERE action = 'session_end'
-GROUP BY date, user_id, team_id, team_name;
+GROUP BY date, user_id, group_id, group_name;
 
 -- Tool Usage Summary
 CREATE MATERIALIZED VIEW IF NOT EXISTS llm_gateway.tool_usage_summary_mv
@@ -370,11 +370,11 @@ GROUP BY date, tool_name, event_type, decision, status;
 CREATE MATERIALIZED VIEW IF NOT EXISTS llm_gateway.code_activity_summary_mv
 ENGINE = SummingMergeTree()
 PARTITION BY toYYYYMM(date)
-ORDER BY (date, team_id, user_id)
+ORDER BY (date, group_id, user_id)
 AS SELECT
     date,
-    team_id,
-    team_name,
+    group_id,
+    group_name,
     user_id,
     event_type,
     action,
@@ -384,7 +384,7 @@ AS SELECT
     sum(lines_modified) as total_lines_modified,
     sum(files_changed) as total_files_changed
 FROM llm_gateway.code_activity
-GROUP BY date, team_id, team_name, user_id, event_type, action;
+GROUP BY date, group_id, group_name, user_id, event_type, action;
 
 -- ============================================================================
 -- Summary
