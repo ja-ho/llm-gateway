@@ -237,6 +237,57 @@ ALTER TABLE llm_gateway.code_activity MODIFY TTL date + INTERVAL 365 DAY;
 ALTER TABLE llm_gateway.code_activity MODIFY COMMENT 'Code modifications and git activity tracking';
 
 -- ============================================================================
+-- Table 5: LLM Raw Requests
+-- ============================================================================
+-- Stores raw prompt/completion messages for session replay and debugging
+-- Optimized for: Session replay, prompt analysis, compliance audits
+
+CREATE TABLE IF NOT EXISTS llm_gateway.llm_raw_requests (
+    -- Timestamp (primary ordering key)
+    timestamp DateTime64(3) CODEC(Delta, ZSTD),
+    date Date DEFAULT toDate(timestamp) CODEC(DoubleDelta, ZSTD),
+
+    -- User/Team context
+    user_id String CODEC(ZSTD),
+    team_id String CODEC(ZSTD),
+    team_name LowCardinality(String) CODEC(ZSTD),
+
+    -- Session & request tracking
+    session_id String CODEC(ZSTD),
+    agent_id String CODEC(ZSTD),
+    agent_name LowCardinality(String) CODEC(ZSTD),
+
+    -- LLM request details
+    model LowCardinality(String) CODEC(ZSTD),
+    prompt_tokens UInt32 CODEC(T64, ZSTD),
+    completion_tokens UInt32 CODEC(T64, ZSTD),
+    total_tokens UInt32 CODEC(T64, ZSTD),
+    latency_ms UInt32 CODEC(T64, ZSTD),
+
+    -- Raw message content
+    messages String CODEC(ZSTD),           -- JSON array of prompt messages
+    completion String CODEC(ZSTD),         -- Response content text
+
+    -- Raw metadata
+    metadata String CODEC(ZSTD)
+
+) ENGINE = MergeTree()
+PARTITION BY toYYYYMM(date)
+ORDER BY (date, team_id, user_id, session_id, timestamp)
+SETTINGS index_granularity = 8192;
+
+-- Indexes
+ALTER TABLE llm_gateway.llm_raw_requests ADD INDEX IF NOT EXISTS idx_user_id user_id TYPE bloom_filter GRANULARITY 4;
+ALTER TABLE llm_gateway.llm_raw_requests ADD INDEX IF NOT EXISTS idx_team_id team_id TYPE bloom_filter GRANULARITY 4;
+ALTER TABLE llm_gateway.llm_raw_requests ADD INDEX IF NOT EXISTS idx_session_id session_id TYPE bloom_filter GRANULARITY 4;
+ALTER TABLE llm_gateway.llm_raw_requests ADD INDEX IF NOT EXISTS idx_model model TYPE bloom_filter GRANULARITY 4;
+
+-- TTL: Keep for 90 days (raw data is large)
+ALTER TABLE llm_gateway.llm_raw_requests MODIFY TTL date + INTERVAL 90 DAY;
+
+ALTER TABLE llm_gateway.llm_raw_requests MODIFY COMMENT 'Raw prompt/completion messages for session replay and debugging';
+
+-- ============================================================================
 -- Materialized Views for Common Aggregations
 -- ============================================================================
 

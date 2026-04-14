@@ -435,7 +435,22 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 metadata=metadata,
             )
 
-            # Step 4: Emit code modification event if LOC data available
+            # Step 4: Emit raw request event (messages + completion → ClickHouse)
+            await self._emit_raw_request_event(
+                user_id=user_id,
+                model=kwargs.get("model", ""),
+                tokens={
+                    "prompt": prompt_tokens,
+                    "completion": completion_tokens,
+                    "total": total_tokens,
+                },
+                latency_ms=int((end_time - start_time).total_seconds() * 1000),
+                kwargs=kwargs,
+                response_obj=response_obj,
+                metadata=metadata,
+            )
+
+            # Step 5: Emit code modification event if LOC data available
             loc_added = metadata.get("_loc_added", 0)
             loc_deleted = metadata.get("_loc_deleted", 0)
             if loc_added > 0 or loc_deleted > 0:
@@ -1293,6 +1308,59 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             "metadata": metadata or {}
         }
         print(json.dumps(log_entry), file=sys.stdout, flush=True)
+
+    async def _emit_raw_request_event(
+        self,
+        user_id: str,
+        model: str,
+        tokens: Dict[str, int],
+        latency_ms: int,
+        kwargs: Dict[str, Any],
+        response_obj: Any,
+        metadata: Dict[str, Any],
+    ):
+        """
+        Emit raw prompt/completion messages for session replay.
+
+        Captures full message content → stdout → Vector → ClickHouse llm_raw_requests.
+        """
+        # Extract prompt messages
+        messages = kwargs.get("messages", [])
+        messages_json = json.dumps(messages, ensure_ascii=False) if messages else "[]"
+
+        # Extract completion text
+        completion_text = ""
+        if hasattr(response_obj, "choices") and response_obj.choices:
+            for choice in response_obj.choices:
+                if hasattr(choice, "message") and hasattr(choice.message, "content"):
+                    content = choice.message.content
+                    if isinstance(content, str):
+                        completion_text += content
+
+        log_entry = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event_type": "llm_raw_request",
+            "user_id": user_id,
+            "team_id": metadata.get("_team_id", ""),
+            "team_name": metadata.get("_team_name", ""),
+            "session_id": metadata.get("_session_id", ""),
+            "agent_id": metadata.get("_agent_id", ""),
+            "agent_name": metadata.get("_agent_name", ""),
+            "model": model,
+            "prompt_tokens": tokens.get("prompt", 0),
+            "completion_tokens": tokens.get("completion", 0),
+            "total_tokens": tokens.get("total", 0),
+            "latency_ms": latency_ms,
+            "messages": messages_json,
+            "completion": completion_text,
+            "metadata": json.dumps({
+                "policy_mode": metadata.get("_policy_mode"),
+                "fallback_applied": metadata.get("_fallback_applied", False),
+                "original_model": metadata.get("_original_model"),
+            }, ensure_ascii=False),
+        }
+
+        print(json.dumps(log_entry, ensure_ascii=False), file=sys.stdout, flush=True)
 
     async def _emit_api_request_audit(
         self,

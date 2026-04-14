@@ -54,7 +54,7 @@ transforms:
       }
 
       # Process multiple event types (LLM usage + analytics/audit events)
-      valid_events = ["llm_usage", "llm_failure", "session_event", "api_request", "tool_permission", "tool_execution", "code_modification", "git_activity"]
+      valid_events = ["llm_usage", "llm_failure", "session_event", "api_request", "tool_permission", "tool_execution", "code_modification", "git_activity", "llm_raw_request"]
       if !includes(valid_events, .event_type) {
         abort
       }
@@ -132,6 +132,7 @@ transforms:
       # git_activity: '.event_type == "git_activity"'
       audit_events: '.event_type == "tool_permission" || .event_type == "tool_execution" || .event_type == "api_request"'
       code_activity: '.event_type == "code_modification" || .event_type == "git_activity"'
+      llm_raw_request: '.event_type == "llm_raw_request"'
 
   # Convert metadata object to JSON string for ClickHouse (String column)
   # Elasticsearch/Kafka keep metadata as object; only ClickHouse needs string
@@ -156,6 +157,7 @@ transforms:
       session_event: '.event_type == "session_event"'
       audit_events: '.event_type == "tool_permission" || .event_type == "tool_execution" || .event_type == "api_request"'
       code_activity: '.event_type == "code_modification" || .event_type == "git_activity"'
+      llm_raw_request: '.event_type == "llm_raw_request"'
 
 # ============================================================================
 # Sinks: Kafka, Elasticsearch, ClickHouse, File, S3
@@ -294,6 +296,27 @@ sinks:
     buffer:
       type: disk
       max_size: 1073741824  # 1GB
+      when_full: block
+
+  # LLM Raw Requests (prompt/completion messages for session replay)
+  clickhouse_raw_requests:
+    type: http
+    inputs:
+      - clickhouse_route.llm_raw_request
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&input_format_skip_unknown_fields=1&date_time_input_format=best_effort&query=INSERT+INTO+llm_raw_requests+FORMAT+JSONEachRow"
+    method: post
+    encoding:
+      codec: json
+    request:
+      headers:
+        X-ClickHouse-User: "${CLICKHOUSE_USER:-default}"
+        X-ClickHouse-Key: "${CLICKHOUSE_PASSWORD:-}"
+    batch:
+      max_events: 5000
+      timeout_secs: 10
+    buffer:
+      type: disk
+      max_size: 5368709120  # 5GB (raw messages are larger)
       when_full: block
 
   # Tertiary: File backup (debugging & disaster recovery)
