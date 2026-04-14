@@ -133,6 +133,7 @@ transforms:
       audit_events: '.event_type == "tool_permission" || .event_type == "tool_execution" || .event_type == "api_request"'
       code_activity: '.event_type == "code_modification" || .event_type == "git_activity"'
       llm_raw_request: '.event_type == "llm_raw_request"'
+      es_eligible: '.event_type != "llm_raw_request"'
 
   # Convert metadata object to JSON string for ClickHouse (String column)
   # Elasticsearch/Kafka keep metadata as object; only ClickHouse needs string
@@ -194,10 +195,11 @@ sinks:
       when_full: block
 
   # Secondary: Elasticsearch (log analysis, real-time indexing)
+  # Note: llm_raw_request events excluded — metadata type conflict (string vs object)
   elasticsearch_logs:
     type: elasticsearch
     inputs:
-      - filter
+      - route_by_event_type.es_eligible
     endpoints:
       - "${ELASTICSEARCH_ENDPOINT:-http://elasticsearch:9200}"
     api_version: v8

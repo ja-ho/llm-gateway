@@ -1353,11 +1353,11 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             "latency_ms": latency_ms,
             "messages": messages_json,
             "completion": completion_text,
-            "metadata": json.dumps({
+            "metadata": {
                 "policy_mode": metadata.get("_policy_mode"),
                 "fallback_applied": metadata.get("_fallback_applied", False),
                 "original_model": metadata.get("_original_model"),
-            }, ensure_ascii=False),
+            },
         }
 
         print(json.dumps(log_entry, ensure_ascii=False), file=sys.stdout, flush=True)
