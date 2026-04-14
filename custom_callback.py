@@ -115,22 +115,8 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 logger.warning("Missing API key in request")
                 raise HTTPException(status_code=401, detail="Missing API key")
 
-            # Skip custom auth for LiteLLM master key (already verified by LiteLLM)
-            # api_key may be raw or pre-hashed by LiteLLM
-            master_key = os.getenv("LITELLM_MASTER_KEY", "")
-            master_key_hash = self._hash_key(master_key) if master_key else ""
-            if master_key and api_key in (master_key, master_key_hash):
-                logger.info("Master key detected, skipping custom auth")
-                if "metadata" not in data:
-                    data["metadata"] = {}
-                data["metadata"]["_user_id"] = "master"
-                data["metadata"]["_auth_method"] = "master_key"
-                data["metadata"]["_api_key_hash"] = self._hash_key(api_key)
-                data["metadata"]["_request_timestamp"] = datetime.now(timezone.utc).isoformat()
-                data["metadata"]["_user_agent"] = "unknown"
-                data["metadata"]["_ip_address"] = "unknown"
-                data["metadata"]["_session_id"] = "master"
-                return data
+            # All requests must go through Redis-based auth (JWT or API Key)
+            # No master key bypass — custom_callback is the sole auth layer
 
             # Step 1: Authenticate - Get user info (JWT or API Key)
             auth_result = await self._authenticate_user(api_key)

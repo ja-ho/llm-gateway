@@ -219,7 +219,6 @@ def test_env_vars(monkeypatch):
         "REDIS_PORT": "6379",
         "DATABASE_URL": "postgresql://postgres:password@localhost:5432/llm_gateway",
         "JWT_SECRET_KEY": "test-secret-key-for-testing-only",
-        "LITELLM_MASTER_KEY": "test-master-key",
         "SLACK_WEBHOOK_URL": "https://hooks.slack.com/services/TEST/TEST/TEST",
     }
 

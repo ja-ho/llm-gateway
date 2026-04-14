@@ -46,8 +46,6 @@ class Settings(BaseSettings):
     # LiteLLM
     litellm_proxy_url: str = Field(default="http://localhost:4000", env="LITELLM_PROXY_URL")
     litellm_public_url: Optional[str] = Field(default=None, env="LITELLM_PUBLIC_URL")
-    litellm_master_key: str = Field(default="", env="LITELLM_MASTER_KEY")
-
     # Session
     session_secret: str = Field(
         default_factory=lambda: secrets.token_hex(32),
