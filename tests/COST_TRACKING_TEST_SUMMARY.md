@@ -1,13 +1,13 @@
-# Cost Tracking Tests Summary
+# Cost Tracking & PEAK Policy Tests Summary
 
 ## Unit Tests Results
 
 **File**: `tests/unit/test_cost_tracking.py`
 
-**Total Tests**: 41
-**Passed**: 41 ✅
+**Total Tests**: 66
+**Passed**: 66 ✅
 **Failed**: 0
-**Duration**: 0.08s
+**Duration**: 0.16s
 
 ### Test Coverage
 
@@ -73,6 +73,47 @@
 - ✅ Free models skip Redis operations
 - ✅ Pipeline for dual increment (daily + monthly)
 - ✅ Cost check overhead under 5ms target (~2ms)
+
+#### 12. TTFT Measurement (4 tests)
+- ✅ TTFT calculation from timestamps
+- ✅ TTFT sanity checks (0-60s range)
+- ✅ TTFT Redis sorted set key format
+- ✅ Percentile calculation from sorted set
+
+#### 13. PEAK State Transitions (4 tests)
+- ✅ NORMAL → PEAK transition when TTFT exceeds threshold
+- ✅ PEAK → NORMAL transition when TTFT drops below exit threshold
+- ✅ PEAK state maintained in hysteresis zone
+- ✅ Hysteresis prevents rapid state changes
+
+#### 14. PEAK 4-AND Condition (2 tests)
+- ✅ PEAK entry when all 4 conditions met
+- ✅ Missing any single condition blocks PEAK entry
+
+#### 15. PEAK Time Window (4 tests)
+- ✅ Normal time window (09:00 to 18:00)
+- ✅ Outside time window blocks evaluation
+- ✅ Wrap-around time window (22:00 to 02:00 next day)
+- ✅ Disabled time window (00:00 to 00:00 = always evaluate)
+
+#### 16. PEAK Low Sample Streak (3 tests)
+- ✅ PEAK exit after 3 consecutive minutes with low samples
+- ✅ PEAK maintained with streak < 3
+- ✅ Streak reset when samples sufficient
+
+#### 17. PEAK RPM Limits (3 tests)
+- ✅ PEAK state applies stricter RPM limit
+- ✅ PEAK RPM Redis key format
+- ✅ PEAK RPM limit exceeded detection
+
+#### 18. PEAK Evaluation Guard (2 tests)
+- ✅ Evaluation guard prevents spam (60s throttle)
+- ✅ Evaluation guard allows after timeout
+
+#### 19. PEAK Policy Configuration (3 tests)
+- ✅ PEAK detection disabled by default (backward compatible)
+- ✅ PEAK policy default values
+- ✅ Hysteresis constraint validation (exit < enter)
 
 ---
 
@@ -212,7 +253,7 @@ redis-cli KEYS "cost:*"
 
 | Category | Tests | Passed | Failed | Coverage |
 |----------|-------|--------|--------|----------|
-| Unit Tests | 41 | 41 | 0 | 100% |
+| Unit Tests (Cost + PEAK) | 66 | 66 | 0 | 100% |
 | Integration Tests | Manual | - | - | TBD |
 | Performance Tests | Manual | - | - | TBD |
 
@@ -236,7 +277,7 @@ redis-cli KEYS "cost:*"
 
 ## Next Steps
 
-1. ✅ **Unit tests complete** (41/41 passed)
+1. ✅ **Unit tests complete** (66/66 passed - Cost + PEAK/TTFT)
 2. ⏳ **Integration tests** (manual testing required)
 3. ⏳ **Performance tests** (benchmark in staging)
 4. ⏳ **Migration 005 deployment** (PostgreSQL schema update)

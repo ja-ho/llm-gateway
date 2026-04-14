@@ -157,6 +157,16 @@ class EnterpriseDatabaseManager:
                         COALESCE(agent_p.use_daily_cost_limit, team_p.use_daily_cost_limit, user_p.use_daily_cost_limit, FALSE) as use_daily_cost_limit,
                         COALESCE(agent_p.use_monthly_cost_limit, team_p.use_monthly_cost_limit, user_p.use_monthly_cost_limit, FALSE) as use_monthly_cost_limit,
                         COALESCE(agent_p.cost_over_limit_action, team_p.cost_over_limit_action, user_p.cost_over_limit_action, 'INHERIT_TOKEN') as cost_over_limit_action,
+                        -- PEAK policy fields (Migration 005)
+                        COALESCE(agent_p.enable_peak_detection, team_p.enable_peak_detection, user_p.enable_peak_detection, FALSE) as enable_peak_detection,
+                        COALESCE(agent_p.peak_time_start, team_p.peak_time_start, user_p.peak_time_start, '00:00') as peak_time_start,
+                        COALESCE(agent_p.peak_time_end, team_p.peak_time_end, user_p.peak_time_end, '00:00') as peak_time_end,
+                        COALESCE(agent_p.ttft_percentile, team_p.ttft_percentile, user_p.ttft_percentile, 75) as ttft_percentile,
+                        COALESCE(agent_p.ttft_enter_sec, team_p.ttft_enter_sec, user_p.ttft_enter_sec, 5.0) as ttft_enter_sec,
+                        COALESCE(agent_p.ttft_exit_sec, team_p.ttft_exit_sec, user_p.ttft_exit_sec, 2.0) as ttft_exit_sec,
+                        COALESCE(agent_p.daily_token_cap, team_p.daily_token_cap, user_p.daily_token_cap) as daily_token_cap,
+                        COALESCE(agent_p.peak_rpm_limit, team_p.peak_rpm_limit, user_p.peak_rpm_limit, 25) as peak_rpm_limit,
+                        COALESCE(agent_p.min_ttft_samples, team_p.min_ttft_samples, user_p.min_ttft_samples, 10) as min_ttft_samples,
                         -- User/Agent/Group context
                         u.agent_id,
                         a.agent_name,
@@ -199,6 +209,16 @@ class EnterpriseDatabaseManager:
                     "use_daily_cost_limit": False,
                     "use_monthly_cost_limit": False,
                     "cost_over_limit_action": "INHERIT_TOKEN",
+                    # PEAK policy defaults (Migration 005)
+                    "enable_peak_detection": False,
+                    "peak_time_start": "00:00",
+                    "peak_time_end": "00:00",
+                    "ttft_percentile": 75,
+                    "ttft_enter_sec": 5.0,
+                    "ttft_exit_sec": 2.0,
+                    "daily_token_cap": None,
+                    "peak_rpm_limit": 25,
+                    "min_ttft_samples": 10,
                     # Context
                     "agent_id": None,
                     "agent_name": None,

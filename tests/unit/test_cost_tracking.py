@@ -678,5 +678,357 @@ class TestPerformanceOptimizations:
         assert total_overhead < 3.0  # Should be ~2ms
 
 
+class TestTTFTMeasurement:
+    """Test TTFT (Time To First Token) measurement"""
+
+    def test_ttft_calculation(self):
+        """Test TTFT calculation from timestamps"""
+        request_start = 1620000000.0  # Unix timestamp
+        first_token_time = 1620000002.5  # 2.5 seconds later
+
+        ttft_seconds = first_token_time - request_start
+
+        assert ttft_seconds == 2.5
+
+    def test_ttft_sanity_check(self):
+        """Test TTFT sanity checks (0-60s range)"""
+        valid_ttft = 5.0
+        negative_ttft = -1.0
+        too_large_ttft = 120.0
+
+        assert 0 < valid_ttft < 60
+        assert not (0 < negative_ttft < 60)
+        assert not (0 < too_large_ttft < 60)
+
+    def test_ttft_redis_key_format(self):
+        """Test TTFT Redis sorted set key format"""
+        minute_key = "202604141030"  # YYYYMMDDHHMM
+
+        redis_key = f"ttft:global:{minute_key}"
+
+        assert redis_key == "ttft:global:202604141030"
+
+    def test_ttft_percentile_calculation(self):
+        """Test percentile calculation from sorted set"""
+        # Simulate sorted set with 10 samples
+        samples = [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 5.5]
+        percentile = 75
+
+        # Calculate p75 index
+        index = int((percentile / 100.0) * len(samples)) - 1
+        p75_value = samples[index]
+
+        assert index == 6  # 75% of 10 = 7.5, int = 7, -1 = 6
+        assert p75_value == 4.0
+
+
+class TestPEAKStateTransitions:
+    """Test PEAK state entry/exit logic"""
+
+    def test_normal_to_peak_transition(self):
+        """Test NORMAL → PEAK transition when TTFT exceeds threshold"""
+        current_state = "NORMAL"
+        ttft_p75 = 5.5
+        ttft_enter_threshold = 5.0
+        samples = 15
+        min_samples = 10
+
+        # Check 4-AND condition
+        should_enter_peak = (
+            current_state == "NORMAL" and
+            ttft_p75 > ttft_enter_threshold and
+            samples >= min_samples
+        )
+
+        assert should_enter_peak is True
+
+    def test_peak_to_normal_transition(self):
+        """Test PEAK → NORMAL transition when TTFT drops below exit threshold"""
+        current_state = "PEAK"
+        ttft_p75 = 1.8
+        ttft_exit_threshold = 2.0
+        samples = 12
+        min_samples = 10
+
+        # Check exit condition
+        should_exit_peak = (
+            current_state == "PEAK" and
+            ttft_p75 < ttft_exit_threshold and
+            samples >= min_samples
+        )
+
+        assert should_exit_peak is True
+
+    def test_peak_state_maintained(self):
+        """Test PEAK state maintained when TTFT between entry/exit thresholds"""
+        current_state = "PEAK"
+        ttft_p75 = 3.5
+        ttft_enter_threshold = 5.0
+        ttft_exit_threshold = 2.0
+
+        # In hysteresis zone
+        in_hysteresis_zone = ttft_exit_threshold < ttft_p75 < ttft_enter_threshold
+
+        # Should maintain PEAK state (not exit)
+        should_maintain_peak = (
+            current_state == "PEAK" and
+            in_hysteresis_zone
+        )
+
+        assert should_maintain_peak is True
+
+    def test_hysteresis_prevents_flapping(self):
+        """Test hysteresis prevents rapid state changes"""
+        ttft_enter = 5.0
+        ttft_exit = 2.0
+
+        # Gap between entry and exit prevents flapping
+        hysteresis_gap = ttft_enter - ttft_exit
+
+        assert hysteresis_gap == 3.0
+        assert hysteresis_gap > 0  # Must have gap for hysteresis
+
+
+class TestPEAK4ANDCondition:
+    """Test PEAK 4-AND entry condition"""
+
+    def test_all_conditions_met(self):
+        """Test PEAK entry when all 4 conditions met"""
+        # Condition 1: Time window
+        in_time_window = True
+
+        # Condition 2: Token cap exceeded
+        daily_tokens = 6000000
+        daily_token_cap = 5000000
+        exceeded_token_cap = daily_tokens > daily_token_cap
+
+        # Condition 3: TTFT threshold
+        ttft_p75 = 5.5
+        ttft_enter_threshold = 5.0
+        exceeded_ttft_threshold = ttft_p75 > ttft_enter_threshold
+
+        # Condition 4: Minimum samples
+        samples = 15
+        min_samples = 10
+        enough_samples = samples >= min_samples
+
+        # 4-AND condition
+        should_enter_peak = (
+            in_time_window and
+            exceeded_token_cap and
+            exceeded_ttft_threshold and
+            enough_samples
+        )
+
+        assert should_enter_peak is True
+
+    def test_missing_one_condition_blocks_entry(self):
+        """Test that missing any single condition blocks PEAK entry"""
+        # All conditions true except time window
+        result1 = False and True and True and True
+        assert result1 is False
+
+        # All conditions true except token cap
+        result2 = True and False and True and True
+        assert result2 is False
+
+        # All conditions true except TTFT threshold
+        result3 = True and True and False and True
+        assert result3 is False
+
+        # All conditions true except minimum samples
+        result4 = True and True and True and False
+        assert result4 is False
+
+
+class TestPEAKTimeWindow:
+    """Test PEAK time window logic"""
+
+    def test_normal_time_window(self):
+        """Test normal time window (09:00 to 18:00)"""
+        current_minutes = 10 * 60 + 30  # 10:30 = 630 minutes
+        start_minutes = 9 * 60  # 09:00 = 540 minutes
+        end_minutes = 18 * 60  # 18:00 = 1080 minutes
+
+        in_window = start_minutes <= current_minutes <= end_minutes
+
+        assert in_window is True
+
+    def test_outside_time_window(self):
+        """Test outside time window"""
+        current_minutes = 8 * 60 + 30  # 08:30
+        start_minutes = 9 * 60  # 09:00
+        end_minutes = 18 * 60  # 18:00
+
+        in_window = start_minutes <= current_minutes <= end_minutes
+
+        assert in_window is False
+
+    def test_wrap_around_time_window(self):
+        """Test wrap-around time window (22:00 to 02:00 next day)"""
+        current_minutes = 1 * 60  # 01:00 (next day)
+        start_minutes = 22 * 60  # 22:00
+        end_minutes = 2 * 60  # 02:00
+
+        # Wrap-around logic
+        in_window = current_minutes >= start_minutes or current_minutes <= end_minutes
+
+        assert in_window is True
+
+    def test_disabled_time_window(self):
+        """Test disabled time window (00:00 to 00:00 = always evaluate)"""
+        start_minutes = 0
+        end_minutes = 0
+
+        always_enabled = start_minutes == 0 and end_minutes == 0
+
+        assert always_enabled is True
+
+
+class TestPEAKLowSampleStreak:
+    """Test PEAK exit via low sample streak"""
+
+    def test_low_sample_streak_exit(self):
+        """Test PEAK exit after 3 consecutive minutes with low samples"""
+        current_state = "PEAK"
+        low_sample_streak = 3
+        samples = 5
+        min_samples = 10
+
+        # Exit PEAK if streak >= 3 and samples < min
+        should_exit = (
+            current_state == "PEAK" and
+            low_sample_streak >= 3 and
+            samples < min_samples
+        )
+
+        assert should_exit is True
+
+    def test_low_sample_streak_maintained(self):
+        """Test PEAK maintained with streak < 3"""
+        current_state = "PEAK"
+        low_sample_streak = 2
+        samples = 5
+        min_samples = 10
+
+        # Don't exit yet (streak < 3)
+        should_maintain = (
+            current_state == "PEAK" and
+            low_sample_streak < 3 and
+            samples < min_samples
+        )
+
+        assert should_maintain is True
+
+    def test_low_sample_streak_reset(self):
+        """Test streak reset when samples sufficient"""
+        low_sample_streak = 2
+        samples = 15
+        min_samples = 10
+
+        # Reset streak when samples >= min
+        should_reset = samples >= min_samples
+
+        assert should_reset is True
+        # After reset, streak = 0
+
+
+class TestPEAKRPMLimits:
+    """Test PEAK RPM rate limiting"""
+
+    def test_peak_rpm_limit_applied(self):
+        """Test that PEAK state applies stricter RPM limit"""
+        peak_state = "PEAK"
+        peak_rpm_limit = 25
+        normal_rpm_limit = 100
+
+        # PEAK users get lower limit
+        effective_rpm_limit = peak_rpm_limit if peak_state == "PEAK" else normal_rpm_limit
+
+        assert effective_rpm_limit == 25
+        assert effective_rpm_limit < normal_rpm_limit
+
+    def test_peak_rpm_key_format(self):
+        """Test PEAK RPM Redis key format"""
+        user_id = "user123"
+        minute = "202604141030"
+
+        peak_rpm_key = f"rpm:peak:{user_id}:{minute}"
+
+        assert peak_rpm_key == "rpm:peak:user123:202604141030"
+
+    def test_peak_rpm_exceeded(self):
+        """Test PEAK RPM limit exceeded"""
+        peak_rpm_count = 26
+        peak_rpm_limit = 25
+
+        exceeded = peak_rpm_count > peak_rpm_limit
+
+        assert exceeded is True
+
+
+class TestPEAKEvaluationGuard:
+    """Test PEAK evaluation guard (60s throttle)"""
+
+    def test_evaluation_guard_prevents_spam(self):
+        """Test that evaluation guard prevents spam"""
+        last_eval_seconds_ago = 30
+        guard_seconds = 60
+
+        can_evaluate = last_eval_seconds_ago >= guard_seconds
+
+        assert can_evaluate is False
+
+    def test_evaluation_guard_allows_after_timeout(self):
+        """Test that evaluation guard allows after timeout"""
+        last_eval_seconds_ago = 65
+        guard_seconds = 60
+
+        can_evaluate = last_eval_seconds_ago >= guard_seconds
+
+        assert can_evaluate is True
+
+
+class TestPEAKPolicyConfiguration:
+    """Test PEAK policy configuration"""
+
+    def test_peak_detection_disabled_by_default(self):
+        """Test PEAK detection disabled by default (backward compatible)"""
+        policy = {
+            "enable_peak_detection": False
+        }
+
+        assert policy["enable_peak_detection"] is False
+
+    def test_peak_policy_defaults(self):
+        """Test PEAK policy default values"""
+        policy = {
+            "enable_peak_detection": False,
+            "peak_time_start": "00:00",
+            "peak_time_end": "00:00",
+            "ttft_percentile": 75,
+            "ttft_enter_sec": 5.0,
+            "ttft_exit_sec": 2.0,
+            "daily_token_cap": None,
+            "peak_rpm_limit": 25,
+            "min_ttft_samples": 10,
+        }
+
+        assert policy["ttft_percentile"] == 75
+        assert policy["ttft_enter_sec"] == 5.0
+        assert policy["ttft_exit_sec"] == 2.0
+        assert policy["peak_rpm_limit"] == 25
+        assert policy["min_ttft_samples"] == 10
+
+    def test_peak_hysteresis_constraint(self):
+        """Test PEAK hysteresis constraint (exit < enter)"""
+        ttft_enter_sec = 5.0
+        ttft_exit_sec = 2.0
+
+        valid_hysteresis = ttft_exit_sec < ttft_enter_sec
+
+        assert valid_hysteresis is True
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

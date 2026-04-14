@@ -313,6 +313,48 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
 
                         await self._check_cost_limit(user_id, current_monthly_cost, policy, data, "monthly")
 
+            # Step 3.7: PEAK State Check (Migration 005)
+            # If user is in PEAK state, apply stricter RPM limit
+            # This prevents overload during peak hours by throttling heavy users
+            if policy.get("enable_peak_detection", False):
+                peak_state, peak_reason = await redis_manager.get_peak_state(user_id)
+
+                if peak_state == "PEAK":
+                    # User is in PEAK state, apply peak_rpm_limit
+                    peak_rpm_limit = policy.get("peak_rpm_limit", 25)
+                    current_minute = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+                    peak_rpm_key = f"rpm:peak:{user_id}:{current_minute}"
+
+                    # Increment PEAK RPM counter
+                    peak_rpm_count = await redis_manager.redis.incr(peak_rpm_key)
+                    if peak_rpm_count == 1:
+                        await redis_manager.redis.expire(peak_rpm_key, 60)
+
+                    # Check if exceeded PEAK RPM limit
+                    if peak_rpm_count > peak_rpm_limit:
+                        raise HTTPException(
+                            status_code=429,
+                            detail=(
+                                f"You are currently in PEAK state due to high system load. "
+                                f"Limited to {peak_rpm_limit} requests per minute. "
+                                f"Reason: {peak_reason.get('reason', 'system_overload')}"
+                            )
+                        )
+
+                    # Add PEAK metadata for logging
+                    data["metadata"]["_peak_state"] = "PEAK"
+                    data["metadata"]["_peak_rpm_count"] = peak_rpm_count
+                    data["metadata"]["_peak_rpm_limit"] = peak_rpm_limit
+                    data["metadata"]["_peak_reason"] = peak_reason
+
+                    logger.debug(
+                        f"PEAK RPM check: user={user_id}, requests={peak_rpm_count}/{peak_rpm_limit}, "
+                        f"reason={peak_reason.get('reason', 'unknown')}"
+                    )
+                else:
+                    # User in NORMAL state
+                    data["metadata"]["_peak_state"] = "NORMAL"
+
             # Step 4: Token Limit Check (existing)
             # Check if limit exceeded
             if daily_limit > 0 and current_usage >= daily_limit:
@@ -376,10 +418,11 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                         detail=f"Daily token limit exceeded. Used: {current_usage:,}, Limit: {daily_limit:,}"
                     )
 
-            # Store current usage for logging
+            # Store current usage and policy for logging and PEAK evaluation
             data["metadata"]["_usage_before"] = current_usage
             data["metadata"]["_daily_limit"] = daily_limit
             data["metadata"]["_policy_mode"] = mode
+            data["metadata"]["_policy"] = policy  # For PEAK evaluation in post_call
 
             logger.debug(f"Request authorized: user={user_id}, usage={current_usage}/{daily_limit}, mode={mode}")
             return data
@@ -530,6 +573,40 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             metadata["_request_cost_usd"] = float(cost_usd)
             metadata["_cost_per_1k_tokens"] = float(cost_usd / total_tokens * 1000) if total_tokens > 0 else 0.0
 
+            # Step 1.7: TTFT (Time To First Token) measurement (Migration 005)
+            # TTFT is used as system load indicator for PEAK state detection
+            ttft_seconds = None
+            try:
+                # For streaming responses, LiteLLM captures first token time
+                if hasattr(response_obj, "created"):
+                    # Calculate TTFT: first token time - request start time
+                    created_timestamp = float(response_obj.created)
+                    request_start_timestamp = start_time.timestamp() if isinstance(start_time, datetime) else float(start_time)
+                    ttft_seconds = created_timestamp - request_start_timestamp
+
+                    # Sanity check: TTFT should be positive and reasonable (< 60s)
+                    if ttft_seconds > 0 and ttft_seconds < 60:
+                        # Store TTFT in Redis sorted set for percentile calculation
+                        import uuid
+                        request_id = str(uuid.uuid4())
+                        minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+
+                        await redis_manager.add_ttft_measurement(
+                            ttft_seconds=ttft_seconds,
+                            request_id=request_id,
+                            minute_key=minute_key
+                        )
+
+                        metadata["_ttft_seconds"] = float(ttft_seconds)
+                        logger.debug(f"TTFT measured: {ttft_seconds:.3f}s for user={user_id}, model={model}")
+                    else:
+                        logger.warning(f"Invalid TTFT: {ttft_seconds}s (expected 0-60s)")
+                        ttft_seconds = None
+
+            except Exception as e:
+                logger.warning(f"TTFT measurement failed: {e}")
+                # Fail-open: TTFT is for optimization, not critical
+
             # Step 2: Emit JSON log to stdout (Vector will collect)
             await self._emit_usage_log(
                 user_id=user_id,
@@ -569,6 +646,23 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                         "agent_name": metadata.get("_agent_name"),
                     }
                 )
+
+            # Step 5: PEAK state evaluation (Migration 005)
+            # Evaluate if user should enter/exit PEAK state based on TTFT percentile
+            # This runs asynchronously and doesn't block the response
+            if ttft_seconds is not None:
+                policy = metadata.get("_policy", {})
+                if policy.get("enable_peak_detection", False):
+                    try:
+                        await self._evaluate_peak_state(
+                            user_id=user_id,
+                            policy=policy,
+                            total_tokens=total_tokens,
+                            today=today
+                        )
+                    except Exception as e:
+                        logger.warning(f"PEAK evaluation failed for user={user_id}: {e}")
+                        # Fail-open: PEAK evaluation is optimization, not critical
 
             logger.debug(
                 f"Usage logged: user={user_id}, tokens={total_tokens}, "
@@ -1122,6 +1216,206 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             status_code=429,
             detail=f"{limit_type.capitalize()} cost limit exceeded. Spent: ${current_cost:.2f}, Limit: ${cost_limit:.2f}"
         )
+
+    # ========================================================================
+    # PEAK State Evaluation (Migration 005)
+    # ========================================================================
+
+    async def _evaluate_peak_state(
+        self,
+        user_id: str,
+        policy: Dict[str, Any],
+        total_tokens: int,
+        today: str
+    ):
+        """
+        Evaluate if user should enter/exit PEAK state based on 4-AND condition.
+
+        4-AND Condition for PEAK Entry:
+        1. Time Window: Current time is within peak_time_start and peak_time_end
+        2. Token Cap: User has consumed > daily_token_cap tokens today
+        3. TTFT Threshold: p75 TTFT > ttft_enter_sec (system overload detected)
+        4. Minimum Samples: At least min_ttft_samples measurements in current minute
+
+        PEAK Exit (Hysteresis):
+        - Exit when p75 TTFT < ttft_exit_sec (system recovered)
+        - Or after 3 consecutive minutes with low samples (< min_ttft_samples)
+
+        Args:
+            user_id: User identifier
+            policy: User policy with PEAK configuration
+            total_tokens: Tokens used in this request
+            today: Date string (YYYYMMDD)
+        """
+        try:
+            # Evaluation guard: Don't evaluate more than once per minute per user
+            # This prevents evaluation spam and reduces Redis load
+            can_evaluate = await redis_manager.check_evaluation_guard(user_id, guard_seconds=60)
+            if not can_evaluate:
+                logger.debug(f"PEAK evaluation skipped (guard active): user={user_id}")
+                return
+
+            # Extract PEAK policy parameters
+            peak_time_start = policy.get("peak_time_start", "00:00")  # HH:MM
+            peak_time_end = policy.get("peak_time_end", "00:00")
+            ttft_percentile = policy.get("ttft_percentile", 75)
+            ttft_enter_sec = policy.get("ttft_enter_sec", 5.0)
+            ttft_exit_sec = policy.get("ttft_exit_sec", 2.0)
+            daily_token_cap = policy.get("daily_token_cap")
+            min_ttft_samples = policy.get("min_ttft_samples", 10)
+
+            # Get current PEAK state
+            current_state, current_reason = await redis_manager.get_peak_state(user_id)
+            is_currently_peak = (current_state == "PEAK")
+
+            # Condition 1: Time Window Check
+            # Check if current time (KST) is within peak hours
+            from datetime import datetime, timezone, timedelta
+            kst = timezone(timedelta(hours=9))
+            now_kst = datetime.now(kst)
+            current_time_str = now_kst.strftime("%H:%M")
+
+            # Parse peak_time_start and peak_time_end
+            start_hour, start_min = map(int, peak_time_start.split(":"))
+            end_hour, end_min = map(int, peak_time_end.split(":"))
+
+            # Convert to minutes since midnight for comparison
+            current_minutes = now_kst.hour * 60 + now_kst.minute
+            start_minutes = start_hour * 60 + start_min
+            end_minutes = end_hour * 60 + end_min
+
+            # Handle case where time window is disabled (00:00 to 00:00)
+            if start_minutes == 0 and end_minutes == 0:
+                in_time_window = True  # Always evaluate (no time restriction)
+            elif start_minutes <= end_minutes:
+                # Normal case: 09:00 to 18:00
+                in_time_window = start_minutes <= current_minutes <= end_minutes
+            else:
+                # Wrap-around case: 22:00 to 02:00 (next day)
+                in_time_window = current_minutes >= start_minutes or current_minutes <= end_minutes
+
+            if not in_time_window:
+                logger.debug(
+                    f"PEAK evaluation skipped (outside time window): user={user_id}, "
+                    f"time={current_time_str}, window={peak_time_start}-{peak_time_end}"
+                )
+                return
+
+            # Condition 2: Token Cap Check
+            # Only users who have consumed significant tokens are PEAK candidates
+            if daily_token_cap is not None and daily_token_cap > 0:
+                current_daily_tokens = await redis_manager.get_daily_usage(user_id, today)
+                if current_daily_tokens < daily_token_cap:
+                    logger.debug(
+                        f"PEAK evaluation skipped (below token cap): user={user_id}, "
+                        f"tokens={current_daily_tokens}/{daily_token_cap}"
+                    )
+                    return
+
+            # Condition 3 & 4: TTFT Threshold and Minimum Samples
+            # Get current TTFT percentile from Redis sorted set
+            minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+            ttft_value, sample_count = await redis_manager.get_ttft_percentile(
+                percentile=ttft_percentile,
+                minute_key=minute_key
+            )
+
+            # Condition 4: Check minimum samples
+            if sample_count < min_ttft_samples:
+                # Not enough samples for reliable percentile
+                if is_currently_peak:
+                    # User is in PEAK state, check for exit via low sample streak
+                    streak = await redis_manager.increment_low_sample_streak(user_id)
+                    if streak >= 3:
+                        # Exit PEAK after 3 consecutive minutes with low samples
+                        await redis_manager.set_peak_state(
+                            user_id=user_id,
+                            state="NORMAL",
+                            reason={
+                                "reason": "low_sample_streak",
+                                "streak": streak,
+                                "samples": sample_count,
+                                "min_required": min_ttft_samples
+                            },
+                            ttl=86400  # 24 hours
+                        )
+                        logger.info(
+                            f"PEAK → NORMAL: user={user_id}, reason=low_sample_streak, "
+                            f"streak={streak}, samples={sample_count}"
+                        )
+                    else:
+                        logger.debug(
+                            f"PEAK state maintained (low samples): user={user_id}, "
+                            f"streak={streak}/3, samples={sample_count}"
+                        )
+                else:
+                    logger.debug(
+                        f"PEAK evaluation skipped (insufficient samples): user={user_id}, "
+                        f"samples={sample_count}/{min_ttft_samples}"
+                    )
+                return
+
+            # Reset low sample streak (we have enough samples now)
+            if is_currently_peak:
+                await redis_manager.reset_low_sample_streak(user_id)
+
+            # Condition 3: TTFT Threshold Check (with hysteresis)
+            if is_currently_peak:
+                # User in PEAK state → Check exit threshold (hysteresis)
+                if ttft_value < ttft_exit_sec:
+                    # System recovered, exit PEAK state
+                    await redis_manager.set_peak_state(
+                        user_id=user_id,
+                        state="NORMAL",
+                        reason={
+                            "reason": "ttft_below_exit_threshold",
+                            "ttft_p75": ttft_value,
+                            "exit_threshold": ttft_exit_sec,
+                            "samples": sample_count
+                        },
+                        ttl=86400
+                    )
+                    logger.info(
+                        f"PEAK → NORMAL: user={user_id}, TTFT p{ttft_percentile}={ttft_value:.3f}s "
+                        f"< exit_threshold={ttft_exit_sec}s, samples={sample_count}"
+                    )
+                else:
+                    logger.debug(
+                        f"PEAK state maintained: user={user_id}, TTFT p{ttft_percentile}={ttft_value:.3f}s, "
+                        f"exit_threshold={ttft_exit_sec}s"
+                    )
+            else:
+                # User in NORMAL state → Check entry threshold
+                if ttft_value > ttft_enter_sec:
+                    # System overload detected, enter PEAK state
+                    peak_users_count = await redis_manager.get_peak_users_count()
+
+                    await redis_manager.set_peak_state(
+                        user_id=user_id,
+                        state="PEAK",
+                        reason={
+                            "reason": "ttft_above_enter_threshold",
+                            "ttft_p75": ttft_value,
+                            "enter_threshold": ttft_enter_sec,
+                            "samples": sample_count,
+                            "peak_users_count": peak_users_count + 1
+                        },
+                        ttl=86400
+                    )
+                    logger.warning(
+                        f"NORMAL → PEAK: user={user_id}, TTFT p{ttft_percentile}={ttft_value:.3f}s "
+                        f"> enter_threshold={ttft_enter_sec}s, samples={sample_count}, "
+                        f"total_peak_users={peak_users_count + 1}"
+                    )
+                else:
+                    logger.debug(
+                        f"NORMAL state maintained: user={user_id}, TTFT p{ttft_percentile}={ttft_value:.3f}s, "
+                        f"enter_threshold={ttft_enter_sec}s"
+                    )
+
+        except Exception as e:
+            logger.error(f"PEAK evaluation error for user={user_id}: {e}", exc_info=True)
+            # Fail-open: Don't crash on evaluation errors
 
     # ========================================================================
     # Helper Methods
