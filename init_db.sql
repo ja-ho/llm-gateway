@@ -1,4 +1,4 @@
--- LLM Gateway Database Schema - Migration 003+004+005 Integrated
+-- LLM Gateway Database Schema - Migration 003+004+005+006 Integrated
 -- PostgreSQL 12+
 
 SELECT 'CREATE DATABASE litellm_db'
@@ -7,7 +7,7 @@ WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'litellm_db')\gexec
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 -- ============================================================================
--- USAGE POLICIES (Migration 003+004+005)
+-- USAGE POLICIES (Migration 003+004+005+006)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS usage_policies (
     id SERIAL PRIMARY KEY,
@@ -38,6 +38,9 @@ CREATE TABLE IF NOT EXISTS usage_policies (
     monthly_cost_limit DECIMAL(10,4) DEFAULT NULL,
     cost_over_limit_action VARCHAR(20) DEFAULT 'INHERIT_TOKEN' CHECK (cost_over_limit_action IN ('BLOCK', 'FALLBACK_FREE', 'RPM_THROTTLE', 'INHERIT_TOKEN')),
 
+    -- Migration 006: Budget-based rate limiting
+    budget_over_action VARCHAR(30) DEFAULT 'INHERIT_COST' CHECK (budget_over_action IN ('BLOCK', 'BLOCK_WITH_SUGGESTION', 'AUTO_TRANSFORM', 'FALLBACK_FREE', 'RPM_THROTTLE', 'INHERIT_COST')),
+
     -- Migration 005: PEAK policy
     enable_peak_detection BOOLEAN DEFAULT FALSE,
     peak_time_start VARCHAR(5) DEFAULT '00:00',
@@ -56,7 +59,7 @@ CREATE TABLE IF NOT EXISTS usage_policies (
 );
 
 -- ============================================================================
--- GLOBAL CONFIG
+-- GLOBAL CONFIG (Migration 006: Budget thresholds)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS global_config (
     config_id SERIAL PRIMARY KEY,
@@ -67,6 +70,11 @@ CREATE TABLE IF NOT EXISTS global_config (
     global_over_limit_action VARCHAR(20) DEFAULT 'BLOCK' CHECK (global_over_limit_action IN ('BLOCK', 'FALLBACK', 'RPM_THROTTLE')),
     global_fallback_model VARCHAR(50) DEFAULT 'claude-3-haiku-20240307',
     system_pause BOOLEAN DEFAULT FALSE,
+
+    -- Migration 006: Budget warning thresholds (applies to ALL teams globally)
+    budget_warning_threshold_1 INT DEFAULT 80 CHECK (budget_warning_threshold_1 >= 0 AND budget_warning_threshold_1 <= 100),
+    budget_warning_threshold_2 INT DEFAULT 90 CHECK (budget_warning_threshold_2 >= 0 AND budget_warning_threshold_2 <= 100),
+
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -419,6 +427,35 @@ VALUES
     ('unlimited', FALSE, NULL, FALSE, NULL, 'BLOCK', NULL, 30, FALSE, FALSE)
 ON CONFLICT (policy_name) DO NOTHING;
 
+-- Migration 006: Budget-aware policy with progressive model transformation
+INSERT INTO usage_policies (
+    policy_name, description,
+    use_daily_limit, daily_token_limit,
+    use_monthly_limit, monthly_token_limit,
+    use_daily_cost_limit, daily_cost_limit,
+    use_monthly_cost_limit, monthly_cost_limit,
+    cost_over_limit_action, budget_over_action,
+    transformation_chain,
+    enable_model_transformation,
+    over_limit_action, rpm_limit
+) VALUES (
+    'cost_aware_engineering',
+    'Budget-aware policy with progressive model transformation based on budget usage',
+    TRUE, 1000000,
+    TRUE, 30000000,
+    TRUE, 50.0,
+    TRUE, 1000.0,
+    'FALLBACK', 'AUTO_TRANSFORM',
+    '[
+        {"model": "claude-opus-4", "budget_threshold_pct": 50},
+        {"model": "claude-3-5-sonnet-20241022", "budget_threshold_pct": 80},
+        {"model": "claude-3-5-haiku-20241022", "budget_threshold_pct": 95},
+        {"model": "llama3.1-70b"}
+    ]'::jsonb,
+    TRUE,
+    'FALLBACK', 12
+) ON CONFLICT (policy_name) DO NOTHING;
+
 INSERT INTO llm_models (
     model_name, provider, litellm_model,
     api_key_env, api_key_required,
@@ -645,3 +682,33 @@ SELECT
 FROM token_usage_logs l
 LEFT JOIN groups g ON l.group_id = g.id
 GROUP BY group_id, g.group_name, DATE(l.created_at);
+
+-- ============================================================================
+-- MIGRATION 006 COMMENTS: Budget-Based Rate Limiting
+-- ============================================================================
+
+COMMENT ON COLUMN usage_policies.transformation_chain IS
+'JSONB array of model transformation rules.
+Supports two formats:
+1. Simple: ["model1", "model2", "model3"]
+2. Budget-aware: [{"model": "model1", "budget_threshold_pct": 50}, {"model": "model2"}]
+
+When budget_threshold_pct is specified, the model is only available when budget usage < threshold.
+Example: {"model": "claude-opus-4", "budget_threshold_pct": 50} means opus is blocked at 50%+ budget usage.';
+
+COMMENT ON COLUMN usage_policies.budget_over_action IS
+'Action to take when user approaches budget limit (80%+):
+- BLOCK: Hard block all requests (429 error)
+- BLOCK_WITH_SUGGESTION: Block with suggested free models
+- AUTO_TRANSFORM: Automatically route to cheaper models based on transformation_chain
+- FALLBACK_FREE: Only allow free models (llama, mistral)
+- RPM_THROTTLE: Apply requests-per-minute throttling
+- INHERIT_COST: Use cost_over_limit_action instead';
+
+COMMENT ON COLUMN global_config.budget_warning_threshold_1 IS
+'First budget warning threshold (default: 80%).
+When user cost reaches this percentage, X-Budget-Warning header is added with "warning" status.';
+
+COMMENT ON COLUMN global_config.budget_warning_threshold_2 IS
+'Second budget warning threshold (default: 90%).
+When user cost reaches this percentage, X-Budget-Warning header is added with "critical" status.';
