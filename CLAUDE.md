@@ -108,9 +108,19 @@ Key tables in `init_db.sql` and `migrations/`: `usage_policies`, `teams` (with `
 
 Operational utilities: `locustfile.py` (load testing), `warmup_cron.py` (service warmup for K8s CronJob), `fallback_monitor.py` (monitoring), `monthly_cost_report.py` (billing), `hash_api_key.py` (key hashing), `batch_worker.py` (batch processing).
 
+### ClickHouse Dev Scripts (`scripts/`)
+
+Development scripts for ClickHouse environment management:
+- **`reset_clickhouse_dev`** (.sh/.bat): Complete reset (delete volume, restart container)
+- **`verify_clickhouse_schema`** (.sh/.bat): Validate schema (check group_id migration, warn if team_id exists)
+- **`insert_clickhouse_test_data`** (.sh/.bat): Insert sample data (9 records: llm_usage_logs, session_events, audit_events, code_activity)
+
+Usage: See [scripts/README_CLICKHOUSE_DEV.md](scripts/README_CLICKHOUSE_DEV.md)
+
 ## Deployment
 
 - **Dev/Staging**: `docker-compose.dev.yml` (recommended) or `docker-compose.yml`
 - **Production K8s**: Manifests in `k8s/` — includes Redis Cluster (6-node), Kafka (Strimzi), workers HPA, warmup CronJob.
 - **Scripts**: `scripts/` has Windows batch files (`start.bat`, `test.bat`, `setup.bat`, `check.bat`) and bash scripts (`generate_jwt_keys.sh`, `deploy-workers.sh`).
+- **ClickHouse Dev Tools**: `reset_clickhouse_dev`, `verify_clickhouse_schema`, `insert_clickhouse_test_data` (cross-platform .sh/.bat) — see `scripts/README_CLICKHOUSE_DEV.md`
 - **JWT keys**: Generate with `./scripts/generate_jwt_keys.sh` (RS256 asymmetric).

@@ -251,6 +251,10 @@ llm-gateway/
 │   ├── stop.bat                       # 서비스 중지 (Windows)
 │   ├── test.bat                       # 테스트 실행 (Windows)
 │   ├── setup.bat                      # 초기 설정 (Windows)
+│   ├── reset_clickhouse_dev.*         # ClickHouse 개발 환경 초기화 ⭐
+│   ├── verify_clickhouse_schema.*     # ClickHouse 스키마 검증 (group_id 확인) ⭐
+│   ├── insert_clickhouse_test_data.*  # ClickHouse 테스트 데이터 삽입 ⭐
+│   ├── README_CLICKHOUSE_DEV.md       # ClickHouse 개발 도구 가이드 ⭐
 │   └── 실행방법.txt                   # 빠른 시작 가이드 (한글)
 │
 ├── workers/                           # 🔄 Kafka Workers (비동기 데이터 처리) ⭐
@@ -1122,6 +1126,42 @@ export LITELLM_MASTER_KEY=sk-1234
 # 애플리케이션 실행
 python -m auth_service.app
 ```
+
+### ClickHouse 개발 환경 관리 ⭐
+
+**스키마 초기화 및 테스트:**
+
+```bash
+# Windows
+scripts\reset_clickhouse_dev.bat           # Volume 삭제 후 재시작
+scripts\verify_clickhouse_schema.bat       # group_id 스키마 검증
+scripts\insert_clickhouse_test_data.bat    # 샘플 데이터 삽입 (9개 레코드)
+
+# Linux/Mac
+./scripts/reset_clickhouse_dev.sh
+./scripts/verify_clickhouse_schema.sh
+./scripts/insert_clickhouse_test_data.sh
+```
+
+**사용 시나리오:**
+- **스키마 변경 후**: `reset_clickhouse_dev` → ClickHouse 재시작 → `verify_clickhouse_schema`
+- **team_id → group_id 마이그레이션 검증**: `verify_clickhouse_schema` (team_id 발견 시 경고)
+- **개발용 데이터 필요 시**: `insert_clickhouse_test_data` (llm_usage_logs, session_events 등)
+
+**스키마 검증 출력:**
+```
+✅ ClickHouse container is running
+📊 Checking database...
+   ✓ Database: llm_gateway
+📋 Checking tables...
+   ✓ Table: llm_usage_logs
+   ✓ Table: session_events
+🔍 Verifying llm_usage_logs schema...
+   ✓ Column 'group_id' found
+   ✓ Column 'group_name' found
+```
+
+자세한 가이드: [scripts/README_CLICKHOUSE_DEV.md](scripts/README_CLICKHOUSE_DEV.md)
 
 ### 콜백 수정
 
