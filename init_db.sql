@@ -12,6 +12,7 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE TABLE IF NOT EXISTS usage_policies (
     id SERIAL PRIMARY KEY,
     policy_name VARCHAR(50) NOT NULL UNIQUE,
+    description TEXT,
 
     -- Base token limits
     use_daily_limit BOOLEAN DEFAULT FALSE,
@@ -445,7 +446,7 @@ INSERT INTO usage_policies (
     TRUE, 30000000,
     TRUE, 50.0,
     TRUE, 1000.0,
-    'FALLBACK', 'AUTO_TRANSFORM',
+    'FALLBACK_FREE', 'AUTO_TRANSFORM',
     '[
         {"model": "claude-opus-4", "budget_threshold_pct": 50},
         {"model": "claude-3-5-sonnet-20241022", "budget_threshold_pct": 80},
