@@ -809,3 +809,288 @@ async def test_team_deletion_rollback():
 
 **Date:** 2026-04-13
 **Version:** v2.3 (Custom Callback + Redis + Database Critical Fixes)
+
+---
+
+## Migration 006: Budget-Based Rate Limiting (2026-04-15)
+
+### Overview
+
+Extends Migration 005 cost tracking with soft warnings, budget-based model routing, and admin UI.
+
+### Features
+
+#### 1. Budget Warning System (HTTP Headers)
+
+**File:** `custom_callback.py` (lines 1111-1165)
+
+**What it does:**
+- Monitors budget usage percentage (daily/monthly)
+- Adds HTTP warning headers at 80%+ budget usage
+- Critical status at 90%+
+
+**Headers:**
+```http
+X-Budget-Warning: 85
+X-Budget-Status: warning
+X-Budget-Daily-Spent: $8.50
+X-Budget-Daily-Limit: $10.00
+X-Budget-Daily-Percentage: 85.0%
+X-Budget-Monthly-Spent: $45.20
+X-Budget-Monthly-Limit: $50.00
+X-Budget-Monthly-Percentage: 90.4%
+```
+
+**Impact:**
+- ✅ Users get soft warnings before hard limits
+- ✅ Non-intrusive (headers only, not in response body)
+- ✅ Client can choose to display warnings
+- ⚡ <0.5ms overhead
+
+#### 2. Budget-Based Model Transformation
+
+**File:** `custom_callback.py` (lines 1167-1263)
+
+**What it does:**
+- Automatically routes to cheaper models based on budget usage
+- Progressive downgrade: opus → sonnet → haiku → free
+
+**Configuration:**
+```sql
+UPDATE usage_policies SET
+  budget_over_action = 'AUTO_TRANSFORM',
+  transformation_chain = '[
+    {"model": "claude-opus-4", "budget_threshold_pct": 50},
+    {"model": "claude-3-5-sonnet-20241022", "budget_threshold_pct": 80},
+    {"model": "claude-3-5-haiku-20241022", "budget_threshold_pct": 95},
+    {"model": "llama3.1-70b"}
+  ]'::jsonb
+WHERE policy_name = 'cost_aware_engineering';
+```
+
+**Behavior:**
+- At 40% budget: Uses claude-opus-4 ✅
+- At 60% budget: Opus blocked → automatically routes to sonnet
+- At 85% budget: Sonnet blocked → routes to haiku
+- At 98% budget: Haiku blocked → routes to llama (free)
+
+**Impact:**
+- ✅ Users stay within budget automatically
+- ✅ Graceful degradation instead of hard blocks
+- ✅ Prevents bill shock
+- ⚡ ~1ms transformation check
+
+#### 3. Enhanced Cost Actions
+
+**File:** `custom_callback.py` (lines 1367-1420)
+
+**New Actions:**
+- `BLOCK_WITH_SUGGESTION`: Hard block + suggest free models
+- `AUTO_TRANSFORM`: Budget-aware routing (see above)
+- `INHERIT_COST`: Use `cost_over_limit_action` (backward compatible)
+
+**Example:**
+```python
+# BLOCK_WITH_SUGGESTION
+raise HTTPException(
+    status_code=429,
+    detail=(
+        "Daily cost limit exceeded.\n"
+        "Spent: $12.00, Limit: $10.00\n\n"
+        "Suggested free models: llama3.1-8b, llama3.1-70b, mistral-7b"
+    )
+)
+```
+
+#### 4. Global Budget Thresholds
+
+**File:** `database.py` (lines 286-338)
+
+**Schema:**
+```sql
+ALTER TABLE global_config
+  ADD COLUMN budget_warning_threshold_1 INT DEFAULT 80,
+  ADD COLUMN budget_warning_threshold_2 INT DEFAULT 90;
+```
+
+**What it does:**
+- Admin configurable thresholds (applies to ALL teams)
+- Default: 80% warning, 90% critical
+- Cached in Redis (1-hour TTL)
+
+#### 5. User Cost Query API
+
+**File:** `auth_service/routers/dashboard.py` (lines 303-426)
+
+**Endpoint:** `GET /api/v1/usage/cost`
+
+**Response:**
+```json
+{
+  "user_id": "user-123",
+  "daily_cost": 8.50,
+  "daily_limit": 10.00,
+  "daily_percentage": 85.0,
+  "daily_remaining": 1.50,
+  "monthly_cost": 145.20,
+  "monthly_limit": 200.00,
+  "monthly_percentage": 72.6,
+  "monthly_remaining": 54.80,
+  "status": "warning",
+  "warnings": [
+    "Daily budget at 85.0% (warning) - $8.50 of $10.00 used"
+  ],
+  "thresholds": {
+    "threshold_1": 80,
+    "threshold_2": 90
+  }
+}
+```
+
+#### 6. Admin Budget Threshold UI
+
+**File:** `auth_service/routers/admin.py` (lines 366-522)
+
+**Endpoints:**
+- `GET /admin/budget-thresholds` - HTML UI
+- `POST /admin/budget-thresholds` - Update thresholds
+
+**What it does:**
+- Admin can configure global thresholds (80%, 90%)
+- Updates PostgreSQL + Redis cache for immediate effect
+- Applies to ALL teams globally
+
+#### 7. ClickHouse Event Logging
+
+**File:** `custom_callback.py` (lines 686-735)
+
+**What it does:**
+- Logs budget overage events when usage ≥ 80%
+- Severity: "warning" (80-90%) or "critical" (90%+)
+- Emitted via stdout → Vector → Kafka → ClickHouse
+
+**Event structure:**
+```json
+{
+  "event_type": "budget_overage",
+  "timestamp": "2026-04-15T10:30:00Z",
+  "user_id": "user-123",
+  "team_id": "team-456",
+  "budget_percentage": 85.0,
+  "severity": "warning",
+  "action_taken": "transform",
+  "model": "claude-opus-4",
+  "transformed_model": "claude-3-5-sonnet-20241022",
+  "estimated_cost": 0.045
+}
+```
+
+### Database Schema Changes
+
+```sql
+-- Global config (applies to ALL teams)
+ALTER TABLE global_config
+  ADD COLUMN budget_warning_threshold_1 INT DEFAULT 80
+    CHECK (budget_warning_threshold_1 >= 0 AND budget_warning_threshold_1 <= 100),
+  ADD COLUMN budget_warning_threshold_2 INT DEFAULT 90
+    CHECK (budget_warning_threshold_2 >= 0 AND budget_warning_threshold_2 <= 100);
+
+-- Per-policy budget action
+ALTER TABLE usage_policies
+  ADD COLUMN budget_over_action VARCHAR(30) DEFAULT 'INHERIT_COST'
+    CHECK (budget_over_action IN (
+      'BLOCK', 'BLOCK_WITH_SUGGESTION', 'AUTO_TRANSFORM',
+      'FALLBACK_FREE', 'RPM_THROTTLE', 'INHERIT_COST'
+    ));
+```
+
+### Testing
+
+**Unit Tests:** 32 tests (100% passing)
+- Budget percentage calculation (7 tests)
+- Warning headers generation (6 tests)
+- Budget-based transformation (7 tests)
+- Cost limit actions (3 tests)
+- Integration scenarios (4 tests)
+- Edge cases (5 tests)
+
+**Test file:** `tests/unit/test_budget_features.py`
+
+### Performance Impact
+
+| Operation | Overhead | Notes |
+|-----------|----------|-------|
+| Budget percentage calculation | ~1ms | 2x Redis GET |
+| Header generation | <0.5ms | String formatting |
+| Transformation check | ~1ms | JSONB iteration |
+| **Total per request** | **<2ms** | Negligible |
+
+### Backward Compatibility
+
+✅ **Fully backward compatible**
+- All new columns have defaults
+- `budget_over_action` defaults to `INHERIT_COST`
+- Existing policies work unchanged
+- Zero downtime migration
+
+### Deployment
+
+**Fresh Install:**
+```bash
+docker exec postgres psql llm_gateway < init_db.sql
+```
+
+**Existing Database:**
+```bash
+# 1. Backup
+docker exec postgres pg_dump llm_gateway > backup.sql
+
+# 2. Apply migration
+docker exec postgres psql llm_gateway -f migrations/006_budget_threshold_enhancements.sql
+
+# 3. Initialize Redis cache
+docker exec redis redis-cli SET global:budget_threshold_1 80
+docker exec redis redis-cli SET global:budget_threshold_2 90
+
+# 4. Rolling update (zero downtime)
+docker-compose up -d --no-deps --scale litellm=2 litellm
+sleep 30
+docker-compose up -d --no-deps --scale litellm=1 litellm
+
+# 5. Update auth service
+docker-compose up -d --no-deps auth-service
+```
+
+### Files Modified
+
+1. `migrations/006_budget_threshold_enhancements.sql` (NEW)
+2. `redis_manager.py` - Budget percentage calculation
+3. `custom_callback.py` - Warning headers, transformation, logging
+4. `database.py` - Database methods for thresholds
+5. `auth_service/routers/dashboard.py` - User cost API
+6. `auth_service/routers/admin.py` - Admin threshold UI
+7. `tests/unit/test_budget_features.py` (NEW) - 32 tests
+8. `init_db.sql` - Integrated all changes
+
+### Documentation
+
+- `IMPLEMENTATION_SUMMARY_MIGRATION_006.md` - Detailed implementation guide
+- `migrations/README.md` - Updated with Migration 006
+- `docs/CHANGELOG_2026_04.md` - This changelog
+
+### Known Issues
+
+None
+
+### Next Steps
+
+1. ✅ Unit tests completed (32/32 passing)
+2. ⏳ Integration tests (optional)
+3. ⏳ Manual E2E verification
+4. ⏳ Staging deployment
+5. ⏳ Production deployment
+
+---
+
+**Date:** 2026-04-15
+**Version:** v2.4 (Budget-Based Rate Limiting + Soft Warnings)

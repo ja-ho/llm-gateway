@@ -2,82 +2,304 @@
 
 This directory contains SQL migration scripts for the LLM Gateway database schema.
 
-## Applying Migrations
+## Migration List
 
-### Migration 002: Team Roles and Permissions
+| Migration | Description | Status |
+|-----------|-------------|--------|
+| 001 | Initial schema | ✅ Integrated into init_db.sql |
+| 002 | Team roles and permissions | ✅ Integrated into init_db.sql |
+| 003 | team_id → group_id rename | ✅ Integrated into init_db.sql |
+| 004 | Model transformation policies | ✅ Integrated into init_db.sql |
+| 005 | Cost-based rate limiting + PEAK detection | ✅ Integrated into init_db.sql |
+| 006 | Budget-based rate limiting | ✅ Integrated into init_db.sql |
 
-This migration adds team management features including:
-- User roles (user, team_admin, sys_admin)
-- Team-based API permissions (allowed_models, allowed_routes)
-- Team usage tracking views
-- Sample teams and users with different roles
+---
 
-**To apply:**
+## Fresh Install
 
-```bash
-# Set environment variables
-export POSTGRES_HOST="your-postgres-host"
-export POSTGRES_USER="postgres"
-export POSTGRES_DB="llm_gateway"
-
-# Apply migration
-psql -h $POSTGRES_HOST -U $POSTGRES_USER -d $POSTGRES_DB -f migrations/002_add_team_roles_and_permissions.sql
-```
-
-**Or using Docker:**
+For new installations, use `init_db.sql` which includes all migrations:
 
 ```bash
-docker exec -i your-postgres-container psql -U postgres -d llm_gateway < migrations/002_add_team_roles_and_permissions.sql
+# Using Docker
+docker exec postgres psql llm_gateway < init_db.sql
+
+# Direct connection
+psql -h localhost -U postgres -d llm_gateway -f init_db.sql
 ```
+
+---
+
+## Existing Databases
+
+For existing production databases, apply migrations incrementally:
+
+### Migration 003: team_id → group_id Rename
+
+**What it does:**
+- Renames `team_id` → `group_id`, `team_name` → `group_name` across all tables
+- Maintains backward compatibility
+
+**Apply:**
+```bash
+docker exec postgres psql llm_gateway -f migrations/003_rename_team_to_group.sql
+```
+
+---
+
+### Migration 004: Model Transformation Policies
+
+**What it does:**
+- Per-model token limits (`model_token_limits` JSONB)
+- Transformation chain (`transformation_chain` JSONB)
+- Model usage tracking period (daily/weekly/monthly)
+
+**Apply:**
+```bash
+docker exec postgres psql llm_gateway -f migrations/004_model_transformation_policy.sql
+```
+
+**Sample policy:**
+```sql
+UPDATE usage_policies SET
+  model_token_limits = '{"claude-opus-4": 1000000, "claude-3-5-sonnet-20241022": 5000000}'::jsonb,
+  transformation_chain = '["claude-opus-4", "claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022"]'::jsonb,
+  enable_model_transformation = TRUE
+WHERE policy_name = 'engineering_team_policy';
+```
+
+---
+
+### Migration 005: Cost-Based Rate Limiting + PEAK Detection
+
+**What it does:**
+- Cost limits (daily/monthly in USD)
+- TTFT (Time to First Token) measurement
+- PEAK state detection (4-AND condition)
+- Dynamic RPM throttling during high load
+
+**Apply:**
+```bash
+docker exec postgres psql llm_gateway -f migrations/005_cost_and_peak_detection.sql
+```
+
+**Features:**
+- `daily_cost_limit`, `monthly_cost_limit` (DECIMAL)
+- `cost_over_limit_action` (BLOCK, FALLBACK_FREE, RPM_THROTTLE)
+- `enable_peak_detection` (TRUE/FALSE)
+- `ttft_percentile`, `ttft_enter_sec`, `ttft_exit_sec`
+- `daily_token_cap`, `peak_rpm_limit`
+
+**Sample policy:**
+```sql
+UPDATE usage_policies SET
+  use_daily_cost_limit = TRUE,
+  daily_cost_limit = 10.0,
+  use_monthly_cost_limit = TRUE,
+  monthly_cost_limit = 100.0,
+  cost_over_limit_action = 'FALLBACK_FREE',
+  enable_peak_detection = TRUE,
+  peak_time_start = '09:00',
+  peak_time_end = '18:00',
+  daily_token_cap = 5000000,
+  peak_rpm_limit = 25
+WHERE policy_name = 'engineering_team_policy';
+```
+
+---
+
+### Migration 006: Budget-Based Rate Limiting ⭐ NEW
+
+**What it does:**
+- Soft warnings via HTTP headers (X-Budget-Warning)
+- Budget-based model transformation (AUTO_TRANSFORM)
+- Global budget thresholds (80% warning, 90% critical)
+- Enhanced cost actions (BLOCK_WITH_SUGGESTION, AUTO_TRANSFORM)
+
+**Apply:**
+```bash
+docker exec postgres psql llm_gateway -f migrations/006_budget_threshold_enhancements.sql
+```
+
+**Schema changes:**
+```sql
+-- Global config (applies to ALL teams)
+ALTER TABLE global_config
+  ADD COLUMN budget_warning_threshold_1 INT DEFAULT 80,
+  ADD COLUMN budget_warning_threshold_2 INT DEFAULT 90;
+
+-- Per-policy budget action
+ALTER TABLE usage_policies
+  ADD COLUMN budget_over_action VARCHAR(30) DEFAULT 'INHERIT_COST'
+    CHECK (budget_over_action IN (
+      'BLOCK', 'BLOCK_WITH_SUGGESTION', 'AUTO_TRANSFORM',
+      'FALLBACK_FREE', 'RPM_THROTTLE', 'INHERIT_COST'
+    ));
+```
+
+**Budget-aware transformation chain:**
+```sql
+UPDATE usage_policies SET
+  budget_over_action = 'AUTO_TRANSFORM',
+  transformation_chain = '[
+    {"model": "claude-opus-4", "budget_threshold_pct": 50},
+    {"model": "claude-3-5-sonnet-20241022", "budget_threshold_pct": 80},
+    {"model": "claude-3-5-haiku-20241022", "budget_threshold_pct": 95},
+    {"model": "llama3.1-70b"}
+  ]'::jsonb
+WHERE policy_name = 'cost_aware_engineering';
+```
+
+**How it works:**
+- At 60% budget: opus blocked → routes to sonnet
+- At 85% budget: sonnet blocked → routes to haiku
+- At 98% budget: haiku blocked → routes to llama (free)
+
+**HTTP Headers:**
+```http
+X-Budget-Warning: 85
+X-Budget-Status: warning
+X-Budget-Daily-Spent: $8.50
+X-Budget-Daily-Limit: $10.00
+X-Budget-Daily-Percentage: 85.0%
+```
+
+**See also:** `IMPLEMENTATION_SUMMARY_MIGRATION_006.md`
+
+---
 
 ## Migration Safety
 
-All migrations use `IF NOT EXISTS` and `DO $$` blocks to ensure:
-- Idempotent execution (safe to run multiple times)
-- No data loss if columns/tables already exist
-- Graceful handling of existing data
+All migrations use:
+- `IF NOT EXISTS` clauses
+- `DO $$` blocks for conditional execution
+- `ON CONFLICT DO NOTHING` for data insertion
+- Default values for new columns
+- CHECK constraints for data integrity
 
-## Rollback
+**Safe to run multiple times** (idempotent) ✅
 
-To rollback migration 002:
-
-```sql
--- Remove added columns
-ALTER TABLE users DROP COLUMN IF EXISTS role;
-ALTER TABLE users DROP COLUMN IF EXISTS email;
-ALTER TABLE users DROP COLUMN IF EXISTS name;
-
-ALTER TABLE teams DROP COLUMN IF EXISTS allowed_models;
-ALTER TABLE teams DROP COLUMN IF EXISTS allowed_routes;
-ALTER TABLE teams DROP COLUMN IF EXISTS description;
-ALTER TABLE teams DROP COLUMN IF EXISTS is_active;
-
--- Drop added views
-DROP VIEW IF EXISTS daily_usage_by_team;
-DROP VIEW IF EXISTS team_policies;
-DROP VIEW IF EXISTS user_roles_overview;
-
--- Note: Sample data will remain unless manually deleted
-```
+---
 
 ## Verification
 
-After applying the migration, verify with:
+After applying migrations, verify:
 
 ```sql
--- Check new columns exist
-SELECT column_name, data_type
+-- Check all columns exist
+SELECT column_name, data_type, column_default
 FROM information_schema.columns
-WHERE table_name = 'users' AND column_name IN ('role', 'email', 'name');
+WHERE table_name IN ('usage_policies', 'global_config')
+ORDER BY table_name, ordinal_position;
 
--- Check team permissions columns
-SELECT column_name, data_type
-FROM information_schema.columns
-WHERE table_name = 'teams' AND column_name IN ('allowed_models', 'allowed_routes');
+-- Check Migration 006 columns
+SELECT
+  budget_warning_threshold_1,
+  budget_warning_threshold_2
+FROM global_config;
 
--- View sample teams
-SELECT * FROM teams;
-
--- View user roles
-SELECT id, username, email, role, team_id FROM users;
+SELECT
+  policy_name,
+  budget_over_action,
+  transformation_chain
+FROM usage_policies
+WHERE budget_over_action IS NOT NULL;
 ```
+
+---
+
+## Rollback
+
+### Migration 006 Rollback
+
+```sql
+-- Drop new columns
+ALTER TABLE global_config
+  DROP COLUMN IF EXISTS budget_warning_threshold_1,
+  DROP COLUMN IF EXISTS budget_warning_threshold_2;
+
+ALTER TABLE usage_policies
+  DROP COLUMN IF EXISTS budget_over_action;
+
+-- Or restore from backup
+psql llm_gateway < backup_before_migration_006.sql
+```
+
+### Migration 005 Rollback
+
+```sql
+ALTER TABLE usage_policies
+  DROP COLUMN IF EXISTS use_daily_cost_limit,
+  DROP COLUMN IF EXISTS use_monthly_cost_limit,
+  DROP COLUMN IF EXISTS daily_cost_limit,
+  DROP COLUMN IF EXISTS monthly_cost_limit,
+  DROP COLUMN IF EXISTS cost_over_limit_action,
+  DROP COLUMN IF EXISTS enable_peak_detection,
+  DROP COLUMN IF EXISTS peak_time_start,
+  DROP COLUMN IF EXISTS peak_time_end,
+  DROP COLUMN IF EXISTS ttft_percentile,
+  DROP COLUMN IF EXISTS ttft_enter_sec,
+  DROP COLUMN IF EXISTS ttft_exit_sec,
+  DROP COLUMN IF EXISTS daily_token_cap,
+  DROP COLUMN IF EXISTS peak_rpm_limit,
+  DROP COLUMN IF EXISTS min_ttft_samples;
+```
+
+---
+
+## Best Practices
+
+### Development
+```bash
+# 1. Reset DB completely
+docker-compose -f docker-compose.dev.yml down -v
+docker-compose -f docker-compose.dev.yml up -d postgres
+
+# 2. Apply latest schema
+docker exec postgres psql llm_gateway < init_db.sql
+```
+
+### Production
+```bash
+# 1. Backup first!
+docker exec postgres pg_dump llm_gateway > backup_$(date +%Y%m%d_%H%M%S).sql
+
+# 2. Test migration on staging
+docker exec postgres-staging psql llm_gateway -f migrations/006_budget_threshold_enhancements.sql
+
+# 3. Apply to production
+docker exec postgres-prod psql llm_gateway -f migrations/006_budget_threshold_enhancements.sql
+
+# 4. Verify
+docker exec postgres-prod psql llm_gateway -c "SELECT budget_warning_threshold_1 FROM global_config;"
+```
+
+---
+
+## Migration History
+
+### 2026-04-15: Migration 006
+- Budget-based rate limiting
+- HTTP warning headers
+- Budget-aware transformation
+- Global thresholds
+
+### 2026-04-10: Migration 005
+- Cost-based rate limiting
+- PEAK state detection
+- TTFT measurement
+
+### 2026-04-05: Migration 004
+- Model transformation policies
+- Per-model token limits
+
+### 2026-03-28: Migration 003
+- team_id → group_id rename
+- Hierarchical group support
+
+### 2026-03-20: Migration 002
+- Team roles and permissions
+- RBAC support
+
+### 2026-03-15: Migration 001
+- Initial schema
+- Basic rate limiting
