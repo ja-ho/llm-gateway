@@ -280,6 +280,118 @@ class EnterpriseDatabaseManager:
             return None
 
     # ========================================================================
+    # Budget Methods (Migration 006)
+    # ========================================================================
+
+    async def get_global_budget_thresholds(self) -> Dict[str, int]:
+        """
+        Get global budget warning thresholds from global_config table.
+
+        Returns:
+            {
+                "threshold_1": int,  # Default: 80
+                "threshold_2": int   # Default: 90
+            }
+
+        These thresholds determine when budget warning headers are added:
+        - threshold_1 (80%): Warning status
+        - threshold_2 (90%): Critical status
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    """
+                    SELECT
+                        COALESCE(budget_warning_threshold_1, 80) as threshold_1,
+                        COALESCE(budget_warning_threshold_2, 90) as threshold_2
+                    FROM global_config
+                    LIMIT 1
+                    """
+                )
+
+                if row:
+                    return {
+                        "threshold_1": row["threshold_1"],
+                        "threshold_2": row["threshold_2"]
+                    }
+
+                # No global_config row exists, return defaults
+                logger.warning("No global_config found, using default budget thresholds (80, 90)")
+                return {
+                    "threshold_1": 80,
+                    "threshold_2": 90
+                }
+
+        except Exception as e:
+            logger.error(f"Error fetching global budget thresholds: {e}")
+            # Fail-open with defaults
+            return {
+                "threshold_1": 80,
+                "threshold_2": 90
+            }
+
+    async def get_user_cost_summary(self, user_id: str) -> Dict[str, Any]:
+        """
+        Get comprehensive cost summary for a user (for API endpoint).
+
+        Combines:
+        - Current costs from Redis (via redis_manager)
+        - Cost limits from policy (via get_user_policy)
+
+        Returns:
+            {
+                "user_id": str,
+                "daily_cost": float,
+                "daily_limit": float,
+                "daily_percentage": float,
+                "monthly_cost": float,
+                "monthly_limit": float,
+                "monthly_percentage": float
+            }
+
+        Used by: GET /api/v1/usage/cost endpoint
+        """
+        try:
+            from redis_manager import redis_manager
+
+            # Get current costs from Redis
+            daily_cost = await redis_manager.get_daily_cost(user_id)
+            monthly_cost = await redis_manager.get_monthly_cost(user_id)
+
+            # Get policy (includes cost limits)
+            policy = await self.get_user_policy(user_id)
+
+            daily_limit = policy.get("daily_cost_limit") or 0.0
+            monthly_limit = policy.get("monthly_cost_limit") or 0.0
+
+            # Calculate percentages
+            daily_percentage = (daily_cost / daily_limit * 100.0) if daily_limit > 0 else 0.0
+            monthly_percentage = (monthly_cost / monthly_limit * 100.0) if monthly_limit > 0 else 0.0
+
+            return {
+                "user_id": user_id,
+                "daily_cost": round(daily_cost, 2),
+                "daily_limit": round(daily_limit, 2),
+                "daily_percentage": round(daily_percentage, 2),
+                "monthly_cost": round(monthly_cost, 2),
+                "monthly_limit": round(monthly_limit, 2),
+                "monthly_percentage": round(monthly_percentage, 2)
+            }
+
+        except Exception as e:
+            logger.error(f"Error getting cost summary for user={user_id}: {e}")
+            # Return zero values on error
+            return {
+                "user_id": user_id,
+                "daily_cost": 0.0,
+                "daily_limit": 0.0,
+                "daily_percentage": 0.0,
+                "monthly_cost": 0.0,
+                "monthly_limit": 0.0,
+                "monthly_percentage": 0.0
+            }
+
+    # ========================================================================
     # Warm-up Methods (Pre-populate Redis)
     # ========================================================================
 

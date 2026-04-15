@@ -251,6 +251,22 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 data["metadata"]["_team_name"] = team_name
                 data["metadata"]["_role"] = role
 
+            # Migration 006: Budget Features
+            # 1. Prepare response headers dict for budget warnings
+            response_headers = {}
+
+            # 2. Add budget warning headers (if approaching limit)
+            await self._add_budget_warning_headers(user_id, policy, response_headers)
+
+            # 3. Apply budget-based transformation (if configured)
+            budget_over_action = policy.get("budget_over_action", "INHERIT_COST")
+            if budget_over_action == "AUTO_TRANSFORM":
+                await self._apply_budget_transformation(user_id, data, policy)
+
+            # 4. Store response headers in metadata for later injection
+            if response_headers:
+                data["metadata"]["_budget_headers"] = response_headers
+
             # Step 3: Team-based Permission Checks
             allowed_models = policy.get("allowed_models", [])
             allowed_routes = policy.get("allowed_routes", [])
@@ -663,6 +679,50 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                     except Exception as e:
                         logger.warning(f"PEAK evaluation failed for user={user_id}: {e}")
                         # Fail-open: PEAK evaluation is optimization, not critical
+
+            # Step 6: Budget overage event logging (Migration 006)
+            # Log budget overage events when user crosses warning thresholds
+            budget_pct = metadata.get("_budget_percentage")
+            if budget_pct is not None and budget_pct >= 80:
+                # User has crossed budget warning threshold
+                try:
+                    budget_event = {
+                        "event_type": "budget_overage",
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "user_id": user_id,
+                        "team_id": metadata.get("_team_id"),
+                        "team_name": metadata.get("_team_name"),
+                        "budget_percentage": float(budget_pct),
+                        "severity": "critical" if budget_pct >= 90 else "warning",
+                        "action_taken": (
+                            "transform" if metadata.get("_budget_transformed")
+                            else "fallback" if metadata.get("_cost_fallback_applied")
+                            else "throttle" if metadata.get("_cost_rpm_throttled")
+                            else "none"
+                        ),
+                        "model": kwargs.get("model", ""),
+                        "transformed_model": data.get("model") if metadata.get("_budget_transformed") else None,
+                        "estimated_cost": estimated_cost,
+                        "metadata": {
+                            "daily_spent": metadata.get("_daily_cost_current"),
+                            "daily_limit": metadata.get("_daily_cost_limit"),
+                            "monthly_spent": metadata.get("_monthly_cost_current"),
+                            "monthly_limit": metadata.get("_monthly_cost_limit"),
+                        }
+                    }
+
+                    # Emit to stdout for Vector → Kafka → ClickHouse pipeline
+                    print(json.dumps(budget_event), flush=True)
+
+                    logger.info(
+                        f"Budget overage event: user={user_id}, percentage={budget_pct:.1f}%, "
+                        f"severity={'critical' if budget_pct >= 90 else 'warning'}, "
+                        f"action={budget_event['action_taken']}"
+                    )
+
+                except Exception as e:
+                    logger.error(f"Error emitting budget overage event for user={user_id}: {e}")
+                    # Fail-open: don't block on event logging errors
 
             logger.debug(
                 f"Usage logged: user={user_id}, tokens={total_tokens}, "
@@ -1104,6 +1164,164 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
         """
         return await redis_manager.get_monthly_cost(user_id, month_str)
 
+    # ========================================================================
+    # Budget Warning & Transformation Methods (Migration 006)
+    # ========================================================================
+
+    async def _add_budget_warning_headers(
+        self,
+        user_id: str,
+        policy: Dict[str, Any],
+        response_headers: Dict[str, str]
+    ) -> None:
+        """
+        Add X-Budget-Warning headers if user is approaching budget limit.
+
+        Adds headers when budget usage >= threshold_1 (default 80%):
+        - X-Budget-Warning: <percentage>
+        - X-Budget-Status: "warning" or "critical"
+        - X-Budget-Daily-Spent: <amount>
+        - X-Budget-Daily-Limit: <limit>
+        - X-Budget-Monthly-Spent: <amount>
+        - X-Budget-Monthly-Limit: <limit>
+
+        Args:
+            user_id: User identifier
+            policy: User's usage policy
+            response_headers: Dict to populate with headers (modified in-place)
+        """
+        try:
+            # Get global thresholds from Redis (cached)
+            threshold_1_str = await redis_manager.redis.get("global:budget_threshold_1")
+            threshold_2_str = await redis_manager.redis.get("global:budget_threshold_2")
+
+            threshold_1 = int(threshold_1_str) if threshold_1_str else 80
+            threshold_2 = int(threshold_2_str) if threshold_2_str else 90
+
+            # Calculate budget percentages
+            daily_pct = await redis_manager.get_budget_percentage(user_id, policy, "daily")
+            monthly_pct = await redis_manager.get_budget_percentage(user_id, policy, "monthly")
+
+            # Find maximum percentage (most critical)
+            max_pct = max(daily_pct or 0, monthly_pct or 0)
+
+            # Only add headers if >= threshold_1
+            if max_pct >= threshold_1:
+                response_headers["X-Budget-Warning"] = str(int(max_pct))
+                response_headers["X-Budget-Status"] = "critical" if max_pct >= threshold_2 else "warning"
+
+                # Add detailed cost information
+                if daily_pct is not None:
+                    daily_cost = await redis_manager.get_daily_cost(user_id)
+                    daily_limit = policy.get("daily_cost_limit", 0.0)
+                    response_headers["X-Budget-Daily-Spent"] = f"${daily_cost:.2f}"
+                    response_headers["X-Budget-Daily-Limit"] = f"${daily_limit:.2f}"
+                    response_headers["X-Budget-Daily-Percentage"] = f"{daily_pct:.1f}%"
+
+                if monthly_pct is not None:
+                    monthly_cost = await redis_manager.get_monthly_cost(user_id)
+                    monthly_limit = policy.get("monthly_cost_limit", 0.0)
+                    response_headers["X-Budget-Monthly-Spent"] = f"${monthly_cost:.2f}"
+                    response_headers["X-Budget-Monthly-Limit"] = f"${monthly_limit:.2f}"
+                    response_headers["X-Budget-Monthly-Percentage"] = f"{monthly_pct:.1f}%"
+
+                logger.info(
+                    f"Budget warning: user={user_id}, percentage={max_pct:.1f}%, "
+                    f"status={'critical' if max_pct >= threshold_2 else 'warning'}"
+                )
+
+        except Exception as e:
+            logger.error(f"Error adding budget warning headers for user {user_id}: {e}")
+            # Fail gracefully - don't block request due to header generation error
+
+    async def _apply_budget_transformation(
+        self,
+        user_id: str,
+        data: Dict[str, Any],
+        policy: Dict[str, Any]
+    ) -> bool:
+        """
+        Apply budget-aware model transformation.
+
+        Checks transformation_chain for budget_threshold_pct and transforms
+        to cheaper model if budget usage exceeds threshold.
+
+        Args:
+            user_id: User identifier
+            data: Request data (modified in-place if transformation applied)
+            policy: User's usage policy
+
+        Returns:
+            True if transformation was applied, False otherwise
+
+        Example transformation_chain:
+            [
+                {"model": "claude-opus-4", "budget_threshold_pct": 50},
+                {"model": "claude-3-5-sonnet-20241022", "budget_threshold_pct": 80},
+                {"model": "claude-3-5-haiku-20241022", "budget_threshold_pct": 95},
+                {"model": "llama3.1-70b"}  # No threshold = always available
+            ]
+
+            At 60% budget: claude-opus-4 blocked, routes to sonnet
+            At 85% budget: sonnet blocked, routes to haiku
+            At 98% budget: haiku blocked, routes to llama (free)
+        """
+        try:
+            # Check if policy uses budget-based transformation
+            if policy.get("budget_over_action") != "AUTO_TRANSFORM":
+                return False
+
+            transformation_chain = policy.get("transformation_chain", [])
+            if not transformation_chain:
+                return False
+
+            # Get current budget percentage (max of daily/monthly)
+            daily_pct = await redis_manager.get_budget_percentage(user_id, policy, "daily")
+            monthly_pct = await redis_manager.get_budget_percentage(user_id, policy, "monthly")
+            budget_pct = max(daily_pct or 0, monthly_pct or 0)
+
+            # Store original model
+            original_model = data.get("model")
+
+            # Find first available model based on budget threshold
+            for item in transformation_chain:
+                if isinstance(item, str):
+                    # Simple format: ["model1", "model2"]
+                    target_model = item
+                    threshold = None
+                else:
+                    # Object format: {"model": "...", "budget_threshold_pct": 50}
+                    target_model = item.get("model")
+                    threshold = item.get("budget_threshold_pct")
+
+                # Check if this model is available at current budget level
+                # Model is available if: threshold is None OR budget < threshold
+                if threshold is None or budget_pct < threshold:
+                    # Transform to this model
+                    data["model"] = target_model
+                    data["metadata"]["_budget_transformed"] = True
+                    data["metadata"]["_original_model"] = original_model
+                    data["metadata"]["_budget_percentage"] = budget_pct
+                    data["metadata"]["_budget_threshold"] = threshold
+
+                    logger.info(
+                        f"Budget transformation: user={user_id}, {original_model} → {target_model}, "
+                        f"budget={budget_pct:.1f}%, threshold={threshold or 'none'}"
+                    )
+
+                    return True
+
+            # No available model found (all blocked by budget)
+            logger.warning(
+                f"Budget transformation failed: user={user_id}, budget={budget_pct:.1f}%, "
+                f"no available models in chain"
+            )
+            return False
+
+        except Exception as e:
+            logger.error(f"Error in budget transformation for user {user_id}: {e}")
+            return False
+
     async def _check_cost_limit(
         self,
         user_id: str,
@@ -1208,6 +1426,47 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             logger.info(f"Cost RPM throttling: user={user_id}, requests={rpm_count}/{rpm_limit}")
             data["metadata"]["_cost_rpm_throttled"] = True
             data["metadata"]["_cost_rpm_count"] = rpm_count
+
+            return True
+
+        elif cost_over_limit_action == "BLOCK_WITH_SUGGESTION":
+            # Block with suggested free models (Migration 006)
+            FREE_MODELS_DISPLAY = "llama3.1-8b, llama3.1-70b, mistral-7b"
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"{limit_type.capitalize()} cost limit exceeded.\n"
+                    f"Spent: ${current_cost:.2f}, Limit: ${cost_limit:.2f}\n\n"
+                    f"Suggested free models: {FREE_MODELS_DISPLAY}\n"
+                    f"Resets at {'midnight' if limit_type == 'daily' else 'month start'} UTC."
+                )
+            )
+
+        elif cost_over_limit_action == "AUTO_TRANSFORM":
+            # Budget-aware model transformation (Migration 006)
+            transformed = await self._apply_budget_transformation(user_id, data, policy)
+
+            if not transformed:
+                # Transformation failed (no available models), block request
+                raise HTTPException(
+                    status_code=429,
+                    detail=(
+                        f"{limit_type.capitalize()} cost limit exceeded. "
+                        f"Spent: ${current_cost:.2f}, Limit: ${cost_limit:.2f}. "
+                        f"No available models in transformation chain."
+                    )
+                )
+
+            # Transformation succeeded
+            logger.info(
+                f"Cost limit auto-transform: user={user_id}, {limit_type} "
+                f"cost=${current_cost:.2f}/${cost_limit:.2f}, "
+                f"model={data.get('model')}"
+            )
+
+            data["metadata"]["_cost_transform_applied"] = True
+            data["metadata"][f"_{limit_type}_cost_current"] = float(current_cost)
+            data["metadata"][f"_{limit_type}_cost_limit"] = float(cost_limit)
 
             return True
 

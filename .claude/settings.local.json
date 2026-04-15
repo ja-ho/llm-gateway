@@ -29,7 +29,13 @@
       "WebSearch",
       "WebFetch(domain:docs.litellm.ai)",
       "Bash(docker ps:*)",
-      "Bash(copy \"C:\\\\Users\\\\samsung\\\\llm-gateway\\\\database.py\" \"C:\\\\Users\\\\samsung\\\\llm-gateway\\\\database.py.backup\")"
+      "Bash(copy \"C:\\\\Users\\\\samsung\\\\llm-gateway\\\\database.py\" \"C:\\\\Users\\\\samsung\\\\llm-gateway\\\\database.py.backup\")",
+      "Bash(grep:*)",
+      "Bash(cp:*)",
+      "Bash(docker volume:*)",
+      "Bash(cat:*)",
+      "Bash(chmod:*)",
+      "Bash(git restore:*)"
     ]
   }
 }
