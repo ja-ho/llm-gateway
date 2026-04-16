@@ -114,6 +114,18 @@ async def list_models(user: UserSession = Depends(require_admin)):
             await db_manager.initialize()
 
         models = await db_manager.get_all_models()
+
+        # Parse tags from JSON string to list
+        import json
+        for model in models:
+            if model.get('tags') and isinstance(model['tags'], str):
+                try:
+                    model['tags'] = json.loads(model['tags'])
+                except json.JSONDecodeError:
+                    model['tags'] = []
+            elif not model.get('tags'):
+                model['tags'] = []
+
         return models
 
     except Exception as e:

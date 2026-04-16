@@ -53,6 +53,95 @@ class DatabaseClient:
     # User Management
     # ========================================================================
 
+    async def auto_provision_user(
+        self,
+        user_id: str,
+        email: str,
+        name: str,
+        group_name: Optional[str] = None,
+        role: str = "user",
+        username: Optional[str] = None
+    ) -> bool:
+        """
+        Auto-provision user from SSO login.
+
+        Creates or updates user with group assignment and role.
+        If group doesn't exist, creates it with default policy.
+
+        Args:
+            user_id: User identifier (sub from SSO - unique ID)
+            email: User email
+            name: User display name
+            group_name: Group name from SSO claims
+            role: User role (user, team_admin, sys_admin)
+            username: Username from SSO (preferred_username - human-readable)
+
+        Returns:
+            True if provisioned successfully
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                async with conn.transaction():
+                    # Step 1: Find or create group
+                    group_id = None
+                    if group_name:
+                        group_id = await conn.fetchval(
+                            """
+                            SELECT id FROM groups WHERE group_name = $1
+                            """,
+                            group_name,
+                            timeout=1.0
+                        )
+
+                        if not group_id:
+                            # Auto-create group with default policy
+                            group_id = await conn.fetchval(
+                                """
+                                INSERT INTO groups (group_name, description)
+                                VALUES ($1, $2)
+                                ON CONFLICT (group_name) DO UPDATE
+                                SET group_name = EXCLUDED.group_name
+                                RETURNING id
+                                """,
+                                group_name,
+                                f"Auto-created from SSO: {group_name}",
+                                timeout=2.0
+                            )
+                            logger.info(f"Auto-created group: {group_name} ({group_id})")
+
+                    # Step 2: Upsert user
+                    await conn.execute(
+                        """
+                        INSERT INTO users (
+                            id, username, email, name, group_id, role,
+                            is_active, created_at, updated_at
+                        )
+                        VALUES ($1, $2, $3, $4, $5, $6, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                        ON CONFLICT (id) DO UPDATE
+                        SET
+                            username = EXCLUDED.username,
+                            email = EXCLUDED.email,
+                            name = EXCLUDED.name,
+                            group_id = EXCLUDED.group_id,
+                            role = EXCLUDED.role,
+                            updated_at = CURRENT_TIMESTAMP
+                        """,
+                        user_id,
+                        username or user_id,
+                        email,
+                        name,
+                        group_id,
+                        role,
+                        timeout=2.0
+                    )
+
+                    logger.info(f"Auto-provisioned user: {user_id} (email={email}, group={group_name}, role={role})")
+                    return True
+
+        except Exception as e:
+            logger.error(f"Error auto-provisioning user {user_id}: {e}")
+            return False
+
     async def create_user(
         self,
         user_id: str,
@@ -126,6 +215,57 @@ class DatabaseClient:
         except Exception as e:
             logger.error(f"Error creating user {user_id}: {e}")
             raise
+
+    async def get_user_policy(self, user_id: str) -> Optional[Dict[str, Any]]:
+        """
+        Get user info with group context for policy resolution.
+
+        Args:
+            user_id: User UUID
+
+        Returns:
+            User dict with role, group_id, group_name, allowed_models
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    """
+                    SELECT
+                        u.id as user_id,
+                        u.role,
+                        u.group_id,
+                        g.group_name,
+                        g.allowed_models
+                    FROM users u
+                    LEFT JOIN groups g ON u.group_id = g.id
+                    WHERE u.id = $1
+                    """,
+                    user_id,
+                    timeout=1.0
+                )
+
+                if row:
+                    return dict(row)
+
+                # Return minimal defaults if user not found
+                return {
+                    "user_id": user_id,
+                    "role": "user",
+                    "group_id": None,
+                    "group_name": None,
+                    "allowed_models": None
+                }
+
+        except Exception as e:
+            logger.error(f"Error fetching user policy for {user_id}: {e}")
+            # Return defaults on error
+            return {
+                "user_id": user_id,
+                "role": "user",
+                "group_id": None,
+                "group_name": None,
+                "allowed_models": None
+            }
 
     async def get_user(self, user_id: str) -> Optional[Dict[str, Any]]:
         """
