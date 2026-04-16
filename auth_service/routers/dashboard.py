@@ -264,6 +264,7 @@ async def dashboard(
 
         {f'''<div class="card">
             <h2>⚙️ Admin Panel</h2>
+            <a href="/admin/dashboard" class="btn" style="background: #6f42c1;">🎛️ Admin Dashboard</a>
             <a href="/admin/teams-ui" class="btn">👥 Manage Teams</a>
             <a href="/admin/agents-ui" class="btn">🤖 Manage Agents</a>
             <a href="/admin/policies-ui" class="btn">⚙️ Manage Policies</a>
