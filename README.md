@@ -251,6 +251,10 @@ llm-gateway/
 │   ├── stop.bat                       # 서비스 중지 (Windows)
 │   ├── test.bat                       # 테스트 실행 (Windows)
 │   ├── setup.bat                      # 초기 설정 (Windows)
+│   ├── reset_clickhouse_dev.*         # ClickHouse 개발 환경 초기화 ⭐
+│   ├── verify_clickhouse_schema.*     # ClickHouse 스키마 검증 (group_id 확인) ⭐
+│   ├── insert_clickhouse_test_data.*  # ClickHouse 테스트 데이터 삽입 ⭐
+│   ├── README_CLICKHOUSE_DEV.md       # ClickHouse 개발 도구 가이드 ⭐
 │   └── 실행방법.txt                   # 빠른 시작 가이드 (한글)
 │
 ├── workers/                           # 🔄 Kafka Workers (비동기 데이터 처리) ⭐
@@ -433,6 +437,25 @@ llm-gateway/
 
 자세한 팀 관리는 [docs/TEAM_MANAGEMENT.md](docs/TEAM_MANAGEMENT.md) 참조
 
+### 2.5. Admin Dashboard (신규 ⭐)
+
+**웹 기반 관리 인터페이스**
+- **모델 관리**: LLM 모델 CRUD (Create/Read/Update/Delete)
+  - DataTables.js 기반 UI (검색/정렬/페이지네이션)
+  - 실시간 활성화/비활성화 토글
+  - 모델 상세 정보 편집 (가격, 토큰 한도, 기능 지원)
+- **자동 동기화**: PostgreSQL NOTIFY 트리거로 config.yaml 자동 재빌드
+  - 모델 변경 시 즉시 반영 (재시작 불필요)
+  - Background listener (`auto_sync_models.py`)
+- **RESTful API**: SPA-ready 아키텍처
+  - `/api/v1/admin/models` - 7개 엔드포인트
+  - OpenAPI 문서 자동 생성
+- **Admin 전용**: sys_admin 역할 필요
+
+**접속**: http://localhost:8001/admin/dashboard
+
+자세한 가이드: [docs/ADMIN_DASHBOARD.md](docs/ADMIN_DASHBOARD.md) ⭐
+
 ### 3. Cold Start 방지
 
 - **분산 락**: 동시 버킷 초기화 방지
@@ -496,6 +519,8 @@ llm-gateway/
 ### 빠른 링크
 
 - **[문서 인덱스](docs/DOCS.md)** - 전체 문서 가이드
+- **[정책 시스템](docs/정책_POLICIES.md)** - 토큰/비용 제한, RPM, PEAK 정책 ⭐ 신규
+- **[로그 구조](docs/로그_LOGS.md)** - token_usage_logs 스키마 및 쿼리 ⭐ 신규
 - **[프로바이더 설정 가이드](config/README.md)** - LLM 프로바이더 관리 ⭐ 신규
 - **[Redis Cluster 가이드](docs/redis-cluster.md)** - 10K+ 사용자 확장 가이드 ⭐ 신규
 - **[Kafka Workers 가이드](workers/README.md)** - 비동기 데이터 처리 ⭐ 신규
@@ -1122,6 +1147,42 @@ export LITELLM_MASTER_KEY=sk-1234
 # 애플리케이션 실행
 python -m auth_service.app
 ```
+
+### ClickHouse 개발 환경 관리 ⭐
+
+**스키마 초기화 및 테스트:**
+
+```bash
+# Windows
+scripts\reset_clickhouse_dev.bat           # Volume 삭제 후 재시작
+scripts\verify_clickhouse_schema.bat       # group_id 스키마 검증
+scripts\insert_clickhouse_test_data.bat    # 샘플 데이터 삽입 (9개 레코드)
+
+# Linux/Mac
+./scripts/reset_clickhouse_dev.sh
+./scripts/verify_clickhouse_schema.sh
+./scripts/insert_clickhouse_test_data.sh
+```
+
+**사용 시나리오:**
+- **스키마 변경 후**: `reset_clickhouse_dev` → ClickHouse 재시작 → `verify_clickhouse_schema`
+- **team_id → group_id 마이그레이션 검증**: `verify_clickhouse_schema` (team_id 발견 시 경고)
+- **개발용 데이터 필요 시**: `insert_clickhouse_test_data` (llm_usage_logs, session_events 등)
+
+**스키마 검증 출력:**
+```
+✅ ClickHouse container is running
+📊 Checking database...
+   ✓ Database: llm_gateway
+📋 Checking tables...
+   ✓ Table: llm_usage_logs
+   ✓ Table: session_events
+🔍 Verifying llm_usage_logs schema...
+   ✓ Column 'group_id' found
+   ✓ Column 'group_name' found
+```
+
+자세한 가이드: [scripts/README_CLICKHOUSE_DEV.md](scripts/README_CLICKHOUSE_DEV.md)
 
 ### 콜백 수정
 

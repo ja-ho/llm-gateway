@@ -141,46 +141,46 @@ class EnterpriseDatabaseManager:
                 row = await conn.fetchrow(
                     """
                     SELECT
-                        COALESCE(agent_p.daily_token_limit, team_p.daily_token_limit, user_p.daily_token_limit, 0) as daily_token_limit,
-                        COALESCE(agent_p.monthly_token_limit, team_p.monthly_token_limit, user_p.monthly_token_limit, 0) as monthly_token_limit,
-                        COALESCE(agent_p.over_limit_action, team_p.over_limit_action, user_p.over_limit_action, 'BLOCK') as over_limit_action,
-                        COALESCE(agent_p.fallback_model, team_p.fallback_model, user_p.fallback_model) as fallback_model,
-                        COALESCE(agent_p.rpm_limit, team_p.rpm_limit, user_p.rpm_limit, 12) as rpm_limit,
+                        COALESCE(agent_p.daily_token_limit, group_p.daily_token_limit, user_p.daily_token_limit, 0) as daily_token_limit,
+                        COALESCE(agent_p.monthly_token_limit, group_p.monthly_token_limit, user_p.monthly_token_limit, 0) as monthly_token_limit,
+                        COALESCE(agent_p.over_limit_action, group_p.over_limit_action, user_p.over_limit_action, 'BLOCK') as over_limit_action,
+                        COALESCE(agent_p.fallback_model, group_p.fallback_model, user_p.fallback_model) as fallback_model,
+                        COALESCE(agent_p.rpm_limit, group_p.rpm_limit, user_p.rpm_limit, 12) as rpm_limit,
                         -- Model transformation fields (Migration 004)
-                        COALESCE(agent_p.model_token_limits, team_p.model_token_limits, user_p.model_token_limits, '{}'::jsonb) as model_token_limits,
-                        COALESCE(agent_p.transformation_chain, team_p.transformation_chain, user_p.transformation_chain, '[]'::jsonb) as transformation_chain,
-                        COALESCE(agent_p.model_limit_period, team_p.model_limit_period, user_p.model_limit_period, 'daily') as model_limit_period,
-                        COALESCE(agent_p.enable_model_transformation, team_p.enable_model_transformation, user_p.enable_model_transformation, FALSE) as enable_model_transformation,
+                        COALESCE(agent_p.model_token_limits, group_p.model_token_limits, user_p.model_token_limits, '{}'::jsonb) as model_token_limits,
+                        COALESCE(agent_p.transformation_chain, group_p.transformation_chain, user_p.transformation_chain, '[]'::jsonb) as transformation_chain,
+                        COALESCE(agent_p.model_limit_period, group_p.model_limit_period, user_p.model_limit_period, 'daily') as model_limit_period,
+                        COALESCE(agent_p.enable_model_transformation, group_p.enable_model_transformation, user_p.enable_model_transformation, FALSE) as enable_model_transformation,
                         -- Cost tracking fields (Migration 005)
-                        COALESCE(agent_p.daily_cost_limit, team_p.daily_cost_limit, user_p.daily_cost_limit) as daily_cost_limit,
-                        COALESCE(agent_p.monthly_cost_limit, team_p.monthly_cost_limit, user_p.monthly_cost_limit) as monthly_cost_limit,
-                        COALESCE(agent_p.use_daily_cost_limit, team_p.use_daily_cost_limit, user_p.use_daily_cost_limit, FALSE) as use_daily_cost_limit,
-                        COALESCE(agent_p.use_monthly_cost_limit, team_p.use_monthly_cost_limit, user_p.use_monthly_cost_limit, FALSE) as use_monthly_cost_limit,
-                        COALESCE(agent_p.cost_over_limit_action, team_p.cost_over_limit_action, user_p.cost_over_limit_action, 'INHERIT_TOKEN') as cost_over_limit_action,
+                        COALESCE(agent_p.daily_cost_limit, group_p.daily_cost_limit, user_p.daily_cost_limit) as daily_cost_limit,
+                        COALESCE(agent_p.monthly_cost_limit, group_p.monthly_cost_limit, user_p.monthly_cost_limit) as monthly_cost_limit,
+                        COALESCE(agent_p.use_daily_cost_limit, group_p.use_daily_cost_limit, user_p.use_daily_cost_limit, FALSE) as use_daily_cost_limit,
+                        COALESCE(agent_p.use_monthly_cost_limit, group_p.use_monthly_cost_limit, user_p.use_monthly_cost_limit, FALSE) as use_monthly_cost_limit,
+                        COALESCE(agent_p.cost_over_limit_action, group_p.cost_over_limit_action, user_p.cost_over_limit_action, 'INHERIT_TOKEN') as cost_over_limit_action,
                         -- PEAK policy fields (Migration 005)
-                        COALESCE(agent_p.enable_peak_detection, team_p.enable_peak_detection, user_p.enable_peak_detection, FALSE) as enable_peak_detection,
-                        COALESCE(agent_p.peak_time_start, team_p.peak_time_start, user_p.peak_time_start, '00:00') as peak_time_start,
-                        COALESCE(agent_p.peak_time_end, team_p.peak_time_end, user_p.peak_time_end, '00:00') as peak_time_end,
-                        COALESCE(agent_p.ttft_percentile, team_p.ttft_percentile, user_p.ttft_percentile, 75) as ttft_percentile,
-                        COALESCE(agent_p.ttft_enter_sec, team_p.ttft_enter_sec, user_p.ttft_enter_sec, 5.0) as ttft_enter_sec,
-                        COALESCE(agent_p.ttft_exit_sec, team_p.ttft_exit_sec, user_p.ttft_exit_sec, 2.0) as ttft_exit_sec,
-                        COALESCE(agent_p.daily_token_cap, team_p.daily_token_cap, user_p.daily_token_cap) as daily_token_cap,
-                        COALESCE(agent_p.peak_rpm_limit, team_p.peak_rpm_limit, user_p.peak_rpm_limit, 25) as peak_rpm_limit,
-                        COALESCE(agent_p.min_ttft_samples, team_p.min_ttft_samples, user_p.min_ttft_samples, 10) as min_ttft_samples,
+                        COALESCE(agent_p.enable_peak_detection, group_p.enable_peak_detection, user_p.enable_peak_detection, FALSE) as enable_peak_detection,
+                        COALESCE(agent_p.peak_time_start, group_p.peak_time_start, user_p.peak_time_start, '00:00') as peak_time_start,
+                        COALESCE(agent_p.peak_time_end, group_p.peak_time_end, user_p.peak_time_end, '00:00') as peak_time_end,
+                        COALESCE(agent_p.ttft_percentile, group_p.ttft_percentile, user_p.ttft_percentile, 75) as ttft_percentile,
+                        COALESCE(agent_p.ttft_enter_sec, group_p.ttft_enter_sec, user_p.ttft_enter_sec, 5.0) as ttft_enter_sec,
+                        COALESCE(agent_p.ttft_exit_sec, group_p.ttft_exit_sec, user_p.ttft_exit_sec, 2.0) as ttft_exit_sec,
+                        COALESCE(agent_p.daily_token_cap, group_p.daily_token_cap, user_p.daily_token_cap) as daily_token_cap,
+                        COALESCE(agent_p.peak_rpm_limit, group_p.peak_rpm_limit, user_p.peak_rpm_limit, 25) as peak_rpm_limit,
+                        COALESCE(agent_p.min_ttft_samples, group_p.min_ttft_samples, user_p.min_ttft_samples, 10) as min_ttft_samples,
                         -- User/Agent/Group context
                         u.agent_id,
                         a.agent_name,
                         a.agent_type,
                         u.group_id,
-                        t.group_name,
-                        t.allowed_models,
-                        t.allowed_routes,
+                        g.group_name,
+                        g.allowed_models,
+                        g.allowed_routes,
                         u.role
                     FROM users u
                     LEFT JOIN agents a ON u.agent_id = a.id
-                    LEFT JOIN groups t ON u.group_id = t.id
+                    LEFT JOIN groups g ON u.group_id = g.id
                     LEFT JOIN usage_policies agent_p ON a.policy_id = agent_p.id
-                    LEFT JOIN usage_policies team_p ON t.policy_id = team_p.id
+                    LEFT JOIN usage_policies group_p ON g.policy_id = group_p.id
                     LEFT JOIN usage_policies user_p ON u.policy_id = user_p.id
                     WHERE u.id = $1
                     """,
@@ -245,9 +245,9 @@ class EnterpriseDatabaseManager:
 
         Returns:
             {
-                "user_id": UUID,
-                "group_id": UUID,
-                "agent_id": UUID,  # NEW: Agent this user belongs to
+                "user_id": int,  # BIGINT
+                "group_id": int,  # BIGINT (nullable)
+                "agent_id": int,  # BIGINT (nullable)
                 "user_policy_id": int,
                 "is_active": bool
             }
@@ -278,6 +278,118 @@ class EnterpriseDatabaseManager:
         except Exception as e:
             logger.error(f"Error authenticating API key: {e}")
             return None
+
+    # ========================================================================
+    # Budget Methods (Migration 006)
+    # ========================================================================
+
+    async def get_global_budget_thresholds(self) -> Dict[str, int]:
+        """
+        Get global budget warning thresholds from global_config table.
+
+        Returns:
+            {
+                "threshold_1": int,  # Default: 80
+                "threshold_2": int   # Default: 90
+            }
+
+        These thresholds determine when budget warning headers are added:
+        - threshold_1 (80%): Warning status
+        - threshold_2 (90%): Critical status
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    """
+                    SELECT
+                        COALESCE(budget_warning_threshold_1, 80) as threshold_1,
+                        COALESCE(budget_warning_threshold_2, 90) as threshold_2
+                    FROM global_config
+                    LIMIT 1
+                    """
+                )
+
+                if row:
+                    return {
+                        "threshold_1": row["threshold_1"],
+                        "threshold_2": row["threshold_2"]
+                    }
+
+                # No global_config row exists, return defaults
+                logger.warning("No global_config found, using default budget thresholds (80, 90)")
+                return {
+                    "threshold_1": 80,
+                    "threshold_2": 90
+                }
+
+        except Exception as e:
+            logger.error(f"Error fetching global budget thresholds: {e}")
+            # Fail-open with defaults
+            return {
+                "threshold_1": 80,
+                "threshold_2": 90
+            }
+
+    async def get_user_cost_summary(self, user_id: str) -> Dict[str, Any]:
+        """
+        Get comprehensive cost summary for a user (for API endpoint).
+
+        Combines:
+        - Current costs from Redis (via redis_manager)
+        - Cost limits from policy (via get_user_policy)
+
+        Returns:
+            {
+                "user_id": str,
+                "daily_cost": float,
+                "daily_limit": float,
+                "daily_percentage": float,
+                "monthly_cost": float,
+                "monthly_limit": float,
+                "monthly_percentage": float
+            }
+
+        Used by: GET /api/v1/usage/cost endpoint
+        """
+        try:
+            from redis_manager import redis_manager
+
+            # Get current costs from Redis
+            daily_cost = await redis_manager.get_daily_cost(user_id)
+            monthly_cost = await redis_manager.get_monthly_cost(user_id)
+
+            # Get policy (includes cost limits)
+            policy = await self.get_user_policy(user_id)
+
+            daily_limit = policy.get("daily_cost_limit") or 0.0
+            monthly_limit = policy.get("monthly_cost_limit") or 0.0
+
+            # Calculate percentages
+            daily_percentage = (daily_cost / daily_limit * 100.0) if daily_limit > 0 else 0.0
+            monthly_percentage = (monthly_cost / monthly_limit * 100.0) if monthly_limit > 0 else 0.0
+
+            return {
+                "user_id": user_id,
+                "daily_cost": round(daily_cost, 2),
+                "daily_limit": round(daily_limit, 2),
+                "daily_percentage": round(daily_percentage, 2),
+                "monthly_cost": round(monthly_cost, 2),
+                "monthly_limit": round(monthly_limit, 2),
+                "monthly_percentage": round(monthly_percentage, 2)
+            }
+
+        except Exception as e:
+            logger.error(f"Error getting cost summary for user={user_id}: {e}")
+            # Return zero values on error
+            return {
+                "user_id": user_id,
+                "daily_cost": 0.0,
+                "daily_limit": 0.0,
+                "daily_percentage": 0.0,
+                "monthly_cost": 0.0,
+                "monthly_limit": 0.0,
+                "monthly_percentage": 0.0
+            }
 
     # ========================================================================
     # Warm-up Methods (Pre-populate Redis)
@@ -460,7 +572,7 @@ class EnterpriseDatabaseManager:
             policy_id: ID of usage policy
 
         Returns:
-            agent_id (UUID as string) if created successfully
+            agent_id (int BIGINT) if created successfully, None on error
         """
         try:
             async with self.pool.acquire() as conn:
@@ -477,13 +589,13 @@ class EnterpriseDatabaseManager:
                     timeout=1.0
                 )
                 logger.info(f"Created agent: {agent_name} (type={agent_type}, id={agent_id})")
-                return str(agent_id)
+                return agent_id  # Return int
 
         except Exception as e:
             logger.error(f"Error creating agent {agent_name}: {e}")
             return None
 
-    async def update_agent_policy(self, agent_id: str, policy_id: int) -> bool:
+    async def update_agent_policy(self, agent_id: int, policy_id: int) -> bool:
         """
         Update agent's policy (for UC 1.2/1.5 admin operations).
 
@@ -619,24 +731,24 @@ class EnterpriseDatabaseManager:
                 rows = await conn.fetch(
                     """
                     SELECT
-                        t.id as group_id,
-                        t.group_name,
-                        t.description,
-                        t.is_active,
-                        t.allowed_models,
-                        t.allowed_routes,
+                        g.id as group_id,
+                        g.group_name,
+                        g.description,
+                        g.is_active,
+                        g.allowed_models,
+                        g.allowed_routes,
                         p.policy_name,
                         p.daily_token_limit,
                         p.monthly_token_limit,
                         p.over_limit_action,
                         p.fallback_model,
                         COUNT(DISTINCT u.id) as member_count
-                    FROM groups t
-                    LEFT JOIN usage_policies p ON t.policy_id = p.id
-                    LEFT JOIN users u ON u.group_id = t.id
-                    GROUP BY t.id, t.group_name, t.description, t.is_active, t.allowed_models, t.allowed_routes,
+                    FROM groups g
+                    LEFT JOIN usage_policies p ON g.policy_id = p.id
+                    LEFT JOIN users u ON u.group_id = g.id
+                    GROUP BY g.id, g.group_name, g.description, g.is_active, g.allowed_models, g.allowed_routes,
                              p.policy_name, p.daily_token_limit, p.monthly_token_limit, p.over_limit_action, p.fallback_model
-                    ORDER BY t.group_name
+                    ORDER BY g.group_name
                     """
                 )
                 return [dict(row) for row in rows]
@@ -664,7 +776,7 @@ class EnterpriseDatabaseManager:
             allowed_routes: List of allowed API routes (empty = all allowed)
 
         Returns:
-            group_id (UUID as string) if created successfully
+            group_id (int BIGINT) if created successfully, None on error
         """
         try:
             import json
@@ -686,7 +798,7 @@ class EnterpriseDatabaseManager:
                     timeout=1.0
                 )
                 logger.info(f"Created group: {group_name} (id={group_id})")
-                return str(group_id)
+                return group_id  # Return int
 
         except Exception as e:
             logger.error(f"Error creating group {group_name}: {e}")
@@ -694,7 +806,7 @@ class EnterpriseDatabaseManager:
 
     async def update_group(
         self,
-        group_id: str,
+        group_id: int,
         description: Optional[str] = None,
         policy_id: Optional[int] = None,
         allowed_models: Optional[List[str]] = None,
@@ -1114,12 +1226,12 @@ class EnterpriseDatabaseManager:
                             )
                             logger.info(f"Auto-created group: {group_name} (id={group_id})")
 
-                    # Step 2: Check if user exists
+                    # Step 2: Check if user exists (by email - unique identifier)
                     existing_user = await conn.fetchval(
                         """
-                        SELECT id FROM users WHERE id = $1
+                        SELECT id FROM users WHERE email = $1
                         """,
-                        user_id,
+                        email,
                         timeout=1.0
                     )
 
@@ -1129,22 +1241,20 @@ class EnterpriseDatabaseManager:
                             """
                             UPDATE users
                             SET username = $1,
-                                email = $2,
-                                name = $3,
-                                group_id = $4,
-                                role = $5,
+                                name = $2,
+                                group_id = $3,
+                                role = $4,
                                 updated_at = CURRENT_TIMESTAMP
-                            WHERE id = $6
+                            WHERE email = $5
                             """,
                             username or user_id,  # Use username if provided, fallback to user_id
-                            email,
                             name,
                             group_id,
                             role,
-                            user_id,
+                            email,
                             timeout=1.0
                         )
-                        logger.info(f"Updated SSO user: {user_id} (username={username}) → group={group_name}, role={role}")
+                        logger.info(f"Updated SSO user: {email} (username={username}) → group={group_name}, role={role}")
                     else:
                         # Create new user with temporary API key hash (will be replaced when user generates API key)
                         import hashlib
@@ -1152,10 +1262,9 @@ class EnterpriseDatabaseManager:
 
                         await conn.execute(
                             """
-                            INSERT INTO users (id, username, email, name, group_id, role, api_key_hash, is_active)
-                            VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
+                            INSERT INTO users (username, email, name, group_id, role, api_key_hash, is_active)
+                            VALUES ($1, $2, $3, $4, $5, $6, TRUE)
                             """,
-                            user_id,
                             username or user_id,  # Use username if provided, fallback to user_id
                             email,
                             name,
@@ -1164,7 +1273,7 @@ class EnterpriseDatabaseManager:
                             temp_api_key_hash,
                             timeout=1.0
                         )
-                        logger.info(f"Created SSO user: {user_id} (username={username}) → group={group_name}, role={role}")
+                        logger.info(f"Created SSO user: {email} (username={username}) → group={group_name}, role={role}")
 
                     return True
 
@@ -1181,7 +1290,7 @@ class EnterpriseDatabaseManager:
             description: Group description (used if creating new group)
 
         Returns:
-            group_id (UUID as string) if successful
+            group_id (int BIGINT) if successful, None on error
         """
         try:
             async with self.pool.acquire() as conn:
@@ -1195,7 +1304,7 @@ class EnterpriseDatabaseManager:
                 )
 
                 if group_id:
-                    return str(group_id)
+                    return group_id  # Return int
 
                 # Create new group
                 group_id = await conn.fetchval(
@@ -1210,7 +1319,7 @@ class EnterpriseDatabaseManager:
                 )
 
                 logger.info(f"Created new group: {group_name} (id={group_id})")
-                return str(group_id)
+                return group_id  # Return int
 
         except Exception as e:
             logger.error(f"Error getting/creating group {group_name}: {e}")
@@ -1791,13 +1900,13 @@ class EnterpriseDatabaseManager:
         Args:
             group_name: Group name (unique within parent, not globally)
             description: Group description
-            parent_group_id: Parent group UUID (None for root)
+            parent_group_id: Parent group ID (int BIGINT, None for root)
             policy_id: ID of usage policy (optional)
             allowed_models: List of allowed model names (empty = all allowed)
             allowed_routes: List of allowed API routes (empty = all allowed)
 
         Returns:
-            group_id (UUID as string) if created successfully
+            group_id (int BIGINT) if created successfully, None on error
 
         Raises:
             ValueError: If depth would exceed maximum
@@ -1833,7 +1942,7 @@ class EnterpriseDatabaseManager:
                     f"Created hierarchical group: {group_name} "
                     f"(id={group_id}, parent={parent_group_id}, depth={depth_level})"
                 )
-                return str(group_id)
+                return group_id  # Return int
 
         except ValueError as e:
             logger.error(f"Validation error creating group {group_name}: {e}")
@@ -1993,6 +2102,440 @@ class EnterpriseDatabaseManager:
                 return at_time.strftime('%Y%m')
             else:
                 raise ValueError(f"Invalid period_type: {period_type}")
+
+    # ========================================================================
+    # Model Management (Admin Dashboard)
+    # ========================================================================
+
+    async def get_all_models(self) -> List[Dict[str, Any]]:
+        """
+        Get all LLM models for admin dashboard.
+
+        Returns:
+            List of model dictionaries with all fields
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                rows = await conn.fetch(
+                    """
+                    SELECT
+                        id,
+                        model_name,
+                        provider,
+                        litellm_model,
+                        api_base,
+                        api_key_env,
+                        api_key_required,
+                        max_tokens,
+                        max_output_tokens,
+                        input_cost_per_token,
+                        output_cost_per_token,
+                        supports_function_calling,
+                        supports_vision,
+                        supports_streaming,
+                        is_active,
+                        description,
+                        tags,
+                        created_at,
+                        updated_at
+                    FROM llm_models
+                    ORDER BY provider, model_name
+                    """,
+                    timeout=1.0
+                )
+                return [dict(row) for row in rows]
+
+        except Exception as e:
+            logger.error(f"Error getting all models: {e}")
+            return []
+
+    async def get_model_by_id(self, model_id: int) -> Optional[Dict[str, Any]]:
+        """
+        Get single model by ID.
+
+        Args:
+            model_id: Model ID
+
+        Returns:
+            Model dictionary or None if not found
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    """
+                    SELECT
+                        id,
+                        model_name,
+                        provider,
+                        litellm_model,
+                        api_base,
+                        api_key_env,
+                        api_key_required,
+                        max_tokens,
+                        max_output_tokens,
+                        input_cost_per_token,
+                        output_cost_per_token,
+                        supports_function_calling,
+                        supports_vision,
+                        supports_streaming,
+                        is_active,
+                        description,
+                        tags,
+                        created_at,
+                        updated_at
+                    FROM llm_models
+                    WHERE id = $1
+                    """,
+                    model_id,
+                    timeout=1.0
+                )
+                return dict(row) if row else None
+
+        except Exception as e:
+            logger.error(f"Error getting model {model_id}: {e}")
+            return None
+
+    async def create_model(
+        self,
+        model_name: str,
+        provider: str,
+        litellm_model: str,
+        api_base: Optional[str] = None,
+        api_key_env: Optional[str] = None,
+        api_key_required: bool = True,
+        max_tokens: int = 128000,
+        max_output_tokens: Optional[int] = None,
+        input_cost_per_token: float = 0.0,
+        output_cost_per_token: float = 0.0,
+        supports_function_calling: bool = False,
+        supports_vision: bool = False,
+        supports_streaming: bool = True,
+        is_active: bool = True,
+        description: Optional[str] = None,
+        tags: Optional[List[str]] = None
+    ) -> Optional[int]:
+        """
+        Create new LLM model.
+
+        Args:
+            model_name: Model name (e.g., "claude-opus-4")
+            provider: Provider name (e.g., "anthropic")
+            litellm_model: LiteLLM model ID
+            api_base: Optional API base URL
+            api_key_env: Environment variable name for API key
+            api_key_required: Whether API key is required
+            max_tokens: Maximum context tokens
+            max_output_tokens: Maximum output tokens
+            input_cost_per_token: Input cost (USD per token)
+            output_cost_per_token: Output cost (USD per token)
+            supports_function_calling: Function calling support
+            supports_vision: Vision/image support
+            supports_streaming: Streaming support
+            is_active: Whether model is active
+            description: Optional description
+            tags: Optional tags list
+
+        Returns:
+            Created model ID or None on error
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                model_id = await conn.fetchval(
+                    """
+                    INSERT INTO llm_models (
+                        model_name,
+                        provider,
+                        litellm_model,
+                        api_base,
+                        api_key_env,
+                        api_key_required,
+                        max_tokens,
+                        max_output_tokens,
+                        input_cost_per_token,
+                        output_cost_per_token,
+                        supports_function_calling,
+                        supports_vision,
+                        supports_streaming,
+                        is_active,
+                        description,
+                        tags,
+                        created_at,
+                        updated_at
+                    ) VALUES (
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                        $11, $12, $13, $14, $15, $16, NOW(), NOW()
+                    )
+                    RETURNING id
+                    """,
+                    model_name,
+                    provider,
+                    litellm_model,
+                    api_base,
+                    api_key_env,
+                    api_key_required,
+                    max_tokens,
+                    max_output_tokens,
+                    input_cost_per_token,
+                    output_cost_per_token,
+                    supports_function_calling,
+                    supports_vision,
+                    supports_streaming,
+                    is_active,
+                    description,
+                    tags,
+                    timeout=1.0
+                )
+
+                logger.info(f"Created model: {model_name} (ID: {model_id})")
+                return model_id
+
+        except Exception as e:
+            logger.error(f"Error creating model {model_name}: {e}")
+            return None
+
+    async def update_model(
+        self,
+        model_id: int,
+        model_name: Optional[str] = None,
+        provider: Optional[str] = None,
+        litellm_model: Optional[str] = None,
+        api_base: Optional[str] = None,
+        api_key_env: Optional[str] = None,
+        api_key_required: Optional[bool] = None,
+        max_tokens: Optional[int] = None,
+        max_output_tokens: Optional[int] = None,
+        input_cost_per_token: Optional[float] = None,
+        output_cost_per_token: Optional[float] = None,
+        supports_function_calling: Optional[bool] = None,
+        supports_vision: Optional[bool] = None,
+        supports_streaming: Optional[bool] = None,
+        is_active: Optional[bool] = None,
+        description: Optional[str] = None,
+        tags: Optional[List[str]] = None
+    ) -> bool:
+        """
+        Update existing model (only updates provided fields).
+
+        Args:
+            model_id: Model ID to update
+            (other args): Optional fields to update
+
+        Returns:
+            True if updated successfully
+        """
+        try:
+            # Build dynamic UPDATE query for provided fields only
+            update_fields = []
+            params = []
+            param_count = 1
+
+            if model_name is not None:
+                update_fields.append(f"model_name = ${param_count}")
+                params.append(model_name)
+                param_count += 1
+
+            if provider is not None:
+                update_fields.append(f"provider = ${param_count}")
+                params.append(provider)
+                param_count += 1
+
+            if litellm_model is not None:
+                update_fields.append(f"litellm_model = ${param_count}")
+                params.append(litellm_model)
+                param_count += 1
+
+            if api_base is not None:
+                update_fields.append(f"api_base = ${param_count}")
+                params.append(api_base)
+                param_count += 1
+
+            if api_key_env is not None:
+                update_fields.append(f"api_key_env = ${param_count}")
+                params.append(api_key_env)
+                param_count += 1
+
+            if api_key_required is not None:
+                update_fields.append(f"api_key_required = ${param_count}")
+                params.append(api_key_required)
+                param_count += 1
+
+            if max_tokens is not None:
+                update_fields.append(f"max_tokens = ${param_count}")
+                params.append(max_tokens)
+                param_count += 1
+
+            if max_output_tokens is not None:
+                update_fields.append(f"max_output_tokens = ${param_count}")
+                params.append(max_output_tokens)
+                param_count += 1
+
+            if input_cost_per_token is not None:
+                update_fields.append(f"input_cost_per_token = ${param_count}")
+                params.append(input_cost_per_token)
+                param_count += 1
+
+            if output_cost_per_token is not None:
+                update_fields.append(f"output_cost_per_token = ${param_count}")
+                params.append(output_cost_per_token)
+                param_count += 1
+
+            if supports_function_calling is not None:
+                update_fields.append(f"supports_function_calling = ${param_count}")
+                params.append(supports_function_calling)
+                param_count += 1
+
+            if supports_vision is not None:
+                update_fields.append(f"supports_vision = ${param_count}")
+                params.append(supports_vision)
+                param_count += 1
+
+            if supports_streaming is not None:
+                update_fields.append(f"supports_streaming = ${param_count}")
+                params.append(supports_streaming)
+                param_count += 1
+
+            if is_active is not None:
+                update_fields.append(f"is_active = ${param_count}")
+                params.append(is_active)
+                param_count += 1
+
+            if description is not None:
+                update_fields.append(f"description = ${param_count}")
+                params.append(description)
+                param_count += 1
+
+            if tags is not None:
+                update_fields.append(f"tags = ${param_count}")
+                params.append(tags)
+                param_count += 1
+
+            if not update_fields:
+                logger.warning(f"No fields to update for model {model_id}")
+                return False
+
+            # Always update timestamp
+            update_fields.append("updated_at = NOW()")
+
+            # Add model_id as last parameter
+            params.append(model_id)
+
+            query = f"""
+                UPDATE llm_models
+                SET {', '.join(update_fields)}
+                WHERE id = ${param_count}
+            """
+
+            async with self.pool.acquire() as conn:
+                result = await conn.execute(query, *params, timeout=1.0)
+
+                rows_affected = int(result.split()[-1]) if result else 0
+
+                if rows_affected > 0:
+                    logger.info(f"Updated model {model_id}")
+                    return True
+                else:
+                    logger.warning(f"Model {model_id} not found")
+                    return False
+
+        except Exception as e:
+            logger.error(f"Error updating model {model_id}: {e}")
+            return False
+
+    async def delete_model(self, model_id: int) -> bool:
+        """
+        Soft delete model (set is_active = FALSE).
+
+        Soft delete preserves audit trail and prevents FK constraint violations.
+
+        Args:
+            model_id: Model ID to delete
+
+        Returns:
+            True if deleted successfully
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                result = await conn.execute(
+                    """
+                    UPDATE llm_models
+                    SET is_active = FALSE,
+                        updated_at = NOW()
+                    WHERE id = $1
+                      AND is_active = TRUE
+                    """,
+                    model_id,
+                    timeout=1.0
+                )
+
+                rows_affected = int(result.split()[-1]) if result else 0
+
+                if rows_affected > 0:
+                    logger.info(f"Soft deleted model {model_id}")
+                    return True
+                else:
+                    logger.warning(f"Model {model_id} not found or already deleted")
+                    return False
+
+        except Exception as e:
+            logger.error(f"Error deleting model {model_id}: {e}")
+            return False
+
+    async def toggle_model_status(self, model_id: int) -> bool:
+        """
+        Toggle model is_active status (active ↔ inactive).
+
+        Args:
+            model_id: Model ID to toggle
+
+        Returns:
+            True if toggled successfully
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                # Use NOT to flip boolean
+                result = await conn.execute(
+                    """
+                    UPDATE llm_models
+                    SET is_active = NOT is_active,
+                        updated_at = NOW()
+                    WHERE id = $1
+                    """,
+                    model_id,
+                    timeout=1.0
+                )
+
+                rows_affected = int(result.split()[-1]) if result else 0
+
+                if rows_affected > 0:
+                    logger.info(f"Toggled status for model {model_id}")
+                    return True
+                else:
+                    logger.warning(f"Model {model_id} not found")
+                    return False
+
+        except Exception as e:
+            logger.error(f"Error toggling model {model_id} status: {e}")
+            return False
+
+    async def trigger_config_rebuild(self) -> None:
+        """
+        Send PostgreSQL NOTIFY to trigger config.yaml rebuild.
+
+        This notifies auto_sync_models.py listener to rebuild config.
+        Used after model CRUD operations.
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                await conn.execute(
+                    """
+                    NOTIFY llm_models_changed, '{"operation": "MANUAL_TRIGGER"}'
+                    """,
+                    timeout=0.5
+                )
+                logger.info("Sent config rebuild notification (llm_models_changed)")
+
+        except Exception as e:
+            logger.error(f"Error triggering config rebuild: {e}")
 
     # ========================================================================
     # DEPRECATED: Old batch logger methods (no longer used)

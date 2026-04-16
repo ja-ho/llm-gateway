@@ -80,8 +80,8 @@ async def get_current_user(
                 email=payload.get("email", ""),
                 name=payload.get("name", payload.get("sub", "")),
                 role=payload.get("role", "user"),
-                team_id=payload.get("team_id"),
-                team_name=payload.get("team_name"),
+                group_id=payload.get("group_id"),
+                group_name=payload.get("group_name"),
                 jwt=jwt_token,
             )
         except Exception as e:

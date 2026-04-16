@@ -264,6 +264,7 @@ async def dashboard(
 
         {f'''<div class="card">
             <h2>⚙️ Admin Panel</h2>
+            <a href="/admin/dashboard" class="btn" style="background: #6f42c1;">🎛️ Admin Dashboard</a>
             <a href="/admin/teams-ui" class="btn">👥 Manage Teams</a>
             <a href="/admin/agents-ui" class="btn">🤖 Manage Agents</a>
             <a href="/admin/policies-ui" class="btn">⚙️ Manage Policies</a>
@@ -298,3 +299,127 @@ async def health(db_client: DatabaseClient = Depends(get_database_client)):
         "postgres_connected": postgres_ok,
         "version": "2.0.0",
     }
+
+
+# ============================================================================
+# Budget API Endpoints (Migration 006)
+# ============================================================================
+
+@router.get("/api/v1/usage/cost")
+async def get_user_cost(
+    user: UserSession = Depends(get_current_user),
+    db_client: DatabaseClient = Depends(get_database_client),
+):
+    """
+    Get current user's cost usage and budget status.
+
+    Returns:
+        {
+            "user_id": str,
+            "daily_cost": float,
+            "daily_limit": float,
+            "daily_percentage": float,
+            "daily_remaining": float,
+            "monthly_cost": float,
+            "monthly_limit": float,
+            "monthly_percentage": float,
+            "monthly_remaining": float,
+            "status": "ok" | "warning" | "critical",
+            "warnings": List[str],
+            "thresholds": {
+                "threshold_1": int,
+                "threshold_2": int
+            }
+        }
+
+    Example:
+        GET /api/v1/usage/cost
+        Authorization: Bearer <jwt>
+
+        {
+            "user_id": "user-123",
+            "daily_cost": 4.50,
+            "daily_limit": 10.00,
+            "daily_percentage": 45.0,
+            "daily_remaining": 5.50,
+            "status": "ok",
+            "warnings": []
+        }
+    """
+    try:
+        # Import database manager (from LiteLLM proxy)
+        import sys
+        import os
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
+        from database import db_manager
+
+        # Get cost summary (combines Redis + PostgreSQL)
+        summary = await db_manager.get_user_cost_summary(user.user_id)
+
+        # Get global thresholds
+        thresholds = await db_manager.get_global_budget_thresholds()
+
+        # Calculate overall status
+        max_pct = max(summary["daily_percentage"], summary["monthly_percentage"])
+
+        if max_pct >= thresholds["threshold_2"]:
+            status = "critical"
+        elif max_pct >= thresholds["threshold_1"]:
+            status = "warning"
+        else:
+            status = "ok"
+
+        # Generate warnings
+        warnings = []
+        if summary["daily_percentage"] >= thresholds["threshold_2"]:
+            warnings.append(
+                f"Daily budget at {summary['daily_percentage']:.1f}% (critical) - "
+                f"${summary['daily_cost']:.2f} of ${summary['daily_limit']:.2f} used"
+            )
+        elif summary["daily_percentage"] >= thresholds["threshold_1"]:
+            warnings.append(
+                f"Daily budget at {summary['daily_percentage']:.1f}% (warning) - "
+                f"${summary['daily_cost']:.2f} of ${summary['daily_limit']:.2f} used"
+            )
+
+        if summary["monthly_percentage"] >= thresholds["threshold_2"]:
+            warnings.append(
+                f"Monthly budget at {summary['monthly_percentage']:.1f}% (critical) - "
+                f"${summary['monthly_cost']:.2f} of ${summary['monthly_limit']:.2f} used"
+            )
+        elif summary["monthly_percentage"] >= thresholds["threshold_1"]:
+            warnings.append(
+                f"Monthly budget at {summary['monthly_percentage']:.1f}% (warning) - "
+                f"${summary['monthly_cost']:.2f} of ${summary['monthly_limit']:.2f} used"
+            )
+
+        # Calculate remaining budgets
+        daily_remaining = max(0, summary["daily_limit"] - summary["daily_cost"])
+        monthly_remaining = max(0, summary["monthly_limit"] - summary["monthly_cost"])
+
+        return {
+            **summary,
+            "daily_remaining": round(daily_remaining, 2),
+            "monthly_remaining": round(monthly_remaining, 2),
+            "status": status,
+            "warnings": warnings,
+            "thresholds": thresholds
+        }
+
+    except Exception as e:
+        logger.error(f"Error getting cost usage for user={user.user_id}: {e}", exc_info=True)
+        return {
+            "error": "Failed to retrieve cost usage",
+            "user_id": user.user_id,
+            "daily_cost": 0.0,
+            "daily_limit": 0.0,
+            "daily_percentage": 0.0,
+            "daily_remaining": 0.0,
+            "monthly_cost": 0.0,
+            "monthly_limit": 0.0,
+            "monthly_percentage": 0.0,
+            "monthly_remaining": 0.0,
+            "status": "error",
+            "warnings": [str(e)],
+            "thresholds": {"threshold_1": 80, "threshold_2": 90}
+        }

@@ -364,6 +364,288 @@ async def update_user_limit(
 
 
 # ============================================================================
+# Budget Threshold Management (Migration 006)
+# ============================================================================
+
+@router.get("/budget-thresholds")
+async def admin_budget_thresholds_page(
+    user: UserSession = Depends(require_admin)
+):
+    """
+    Admin: Budget threshold management page (GET).
+
+    Display global budget warning thresholds and allow editing.
+    """
+    from database import db_manager
+    import sys
+    import os
+
+    # Ensure database initialized
+    if not db_manager.pool:
+        await db_manager.initialize()
+
+    # Get current thresholds
+    thresholds = await db_manager.get_global_budget_thresholds()
+
+    return HTMLResponse(f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>Budget Thresholds - Admin</title>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <style>
+            body {{
+                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+                margin: 0;
+                padding: 20px;
+                background: #f5f5f5;
+            }}
+            .container {{
+                max-width: 800px;
+                margin: 0 auto;
+                background: white;
+                padding: 30px;
+                border-radius: 8px;
+                box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            }}
+            .header {{
+                border-bottom: 2px solid #667eea;
+                padding-bottom: 15px;
+                margin-bottom: 30px;
+            }}
+            h1 {{
+                color: #2d3748;
+                margin: 0 0 10px 0;
+            }}
+            .warning-box {{
+                background: #fff3cd;
+                border: 2px solid #ffc107;
+                border-radius: 6px;
+                padding: 15px;
+                margin: 20px 0;
+                color: #856404;
+            }}
+            .current-values {{
+                background: #e3f2fd;
+                border-radius: 6px;
+                padding: 20px;
+                margin: 20px 0;
+            }}
+            .current-values h2 {{
+                margin-top: 0;
+                color: #1976d2;
+            }}
+            .value-row {{
+                display: flex;
+                justify-content: space-between;
+                padding: 10px 0;
+                border-bottom: 1px solid #ddd;
+            }}
+            .value-row:last-child {{
+                border-bottom: none;
+            }}
+            .form-group {{
+                margin: 20px 0;
+            }}
+            .form-group label {{
+                display: block;
+                margin-bottom: 8px;
+                font-weight: 600;
+                color: #4a5568;
+            }}
+            .form-group input {{
+                width: 100%;
+                padding: 12px;
+                border: 2px solid #e2e8f0;
+                border-radius: 6px;
+                font-size: 16px;
+                box-sizing: border-box;
+            }}
+            .form-group input:focus {{
+                outline: none;
+                border-color: #667eea;
+            }}
+            .form-group small {{
+                display: block;
+                margin-top: 5px;
+                color: #718096;
+                font-size: 14px;
+            }}
+            .btn {{
+                padding: 12px 30px;
+                background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+                color: white;
+                border: none;
+                border-radius: 6px;
+                font-size: 16px;
+                font-weight: 600;
+                cursor: pointer;
+                transition: all 0.3s ease;
+            }}
+            .btn:hover {{
+                transform: translateY(-2px);
+                box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+            }}
+            .btn-secondary {{
+                background: #6c757d;
+                margin-left: 10px;
+            }}
+            .btn-secondary:hover {{
+                background: #5a6268;
+            }}
+            .info-box {{
+                background: #f0f4ff;
+                border-left: 4px solid #667eea;
+                padding: 15px;
+                margin: 20px 0;
+                border-radius: 4px;
+            }}
+            .info-box h3 {{
+                margin-top: 0;
+                color: #667eea;
+            }}
+        </style>
+    </head>
+    <body>
+        <div class="container">
+            <div class="header">
+                <h1>💰 Global Budget Thresholds</h1>
+                <p style="color: #718096; margin: 5px 0 0 0;">Configure budget warning thresholds for all users</p>
+            </div>
+
+            <div class="warning-box">
+                <strong>⚠️ Important:</strong> These thresholds apply to <strong>ALL teams globally</strong>.
+                When a user's budget usage reaches these percentages, warning headers will be added to API responses.
+            </div>
+
+            <div class="current-values">
+                <h2>📊 Current Thresholds</h2>
+                <div class="value-row">
+                    <span><strong>Warning Threshold (threshold_1):</strong></span>
+                    <span style="font-size: 20px; color: #ff9800; font-weight: bold;">{thresholds['threshold_1']}%</span>
+                </div>
+                <div class="value-row">
+                    <span><strong>Critical Threshold (threshold_2):</strong></span>
+                    <span style="font-size: 20px; color: #f44336; font-weight: bold;">{thresholds['threshold_2']}%</span>
+                </div>
+            </div>
+
+            <div class="info-box">
+                <h3>How Thresholds Work</h3>
+                <ul style="margin: 10px 0; padding-left: 20px; color: #4a5568;">
+                    <li><strong>Warning (threshold_1):</strong> When budget usage ≥ {thresholds['threshold_1']}%, adds <code>X-Budget-Warning</code> and <code>X-Budget-Status: warning</code> headers</li>
+                    <li><strong>Critical (threshold_2):</strong> When budget usage ≥ {thresholds['threshold_2']}%, changes <code>X-Budget-Status</code> to <code>critical</code></li>
+                    <li>Applies to both daily and monthly budgets (uses maximum of the two)</li>
+                </ul>
+            </div>
+
+            <h2 style="margin-top: 30px;">Update Thresholds</h2>
+            <form method="POST" action="/admin/budget-thresholds">
+                <div class="form-group">
+                    <label for="threshold_1">⚠️ Warning Threshold (%):</label>
+                    <input
+                        type="number"
+                        id="threshold_1"
+                        name="threshold_1"
+                        value="{thresholds['threshold_1']}"
+                        min="0"
+                        max="100"
+                        required
+                    >
+                    <small>Users will receive a "warning" status when budget usage reaches this percentage</small>
+                </div>
+
+                <div class="form-group">
+                    <label for="threshold_2">🔴 Critical Threshold (%):</label>
+                    <input
+                        type="number"
+                        id="threshold_2"
+                        name="threshold_2"
+                        value="{thresholds['threshold_2']}"
+                        min="0"
+                        max="100"
+                        required
+                    >
+                    <small>Users will receive a "critical" status when budget usage reaches this percentage</small>
+                </div>
+
+                <div style="margin-top: 30px;">
+                    <button type="submit" class="btn">💾 Update Thresholds</button>
+                    <a href="/dashboard" class="btn btn-secondary" style="text-decoration: none; display: inline-block;">← Back to Dashboard</a>
+                </div>
+            </form>
+        </div>
+    </body>
+    </html>
+    """)
+
+
+@router.post("/budget-thresholds")
+async def update_budget_thresholds(
+    threshold_1: int = Form(...),
+    threshold_2: int = Form(...),
+    user: UserSession = Depends(require_admin)
+):
+    """
+    Admin: Update global budget thresholds (POST).
+
+    Updates both PostgreSQL and Redis cache for immediate effect.
+    """
+    from database import db_manager
+    from fastapi import Form
+
+    # Validate thresholds
+    if not (0 <= threshold_1 < threshold_2 <= 100):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid thresholds: threshold_1 must be < threshold_2, and both must be 0-100"
+        )
+
+    # Ensure database initialized
+    if not db_manager.pool:
+        await db_manager.initialize()
+
+    try:
+        # Update PostgreSQL
+        async with db_manager.pool.acquire() as conn:
+            await conn.execute(
+                """
+                UPDATE global_config
+                SET
+                    budget_warning_threshold_1 = $1,
+                    budget_warning_threshold_2 = $2,
+                    updated_at = NOW()
+                """,
+                threshold_1,
+                threshold_2
+            )
+
+        # Update Redis cache for immediate effect (no need to wait for cache refresh)
+        redis = await get_redis()
+        await redis.set("global:budget_threshold_1", str(threshold_1))
+        await redis.set("global:budget_threshold_2", str(threshold_2))
+        # Set 1-hour expiration (will be refreshed from DB on expiry)
+        await redis.expire("global:budget_threshold_1", 3600)
+        await redis.expire("global:budget_threshold_2", 3600)
+
+        logger.info(
+            f"Budget thresholds updated: threshold_1={threshold_1}%, threshold_2={threshold_2}% "
+            f"(by admin {user.user_id})"
+        )
+
+        # Redirect back to GET page with success message
+        return RedirectResponse(url="/admin/budget-thresholds", status_code=303)
+
+    except Exception as e:
+        logger.error(f"Error updating budget thresholds: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to update budget thresholds: {str(e)}"
+        )
+
+
+# ============================================================================
 # Agent Management APIs (for UC 1.2 and UC 1.5)
 # ============================================================================
 

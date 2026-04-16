@@ -15,7 +15,7 @@ from redis.asyncio.cluster import RedisCluster
 import os
 import socket
 import hashlib
-from typing import Optional, Union
+from typing import Optional, Union, Dict, Any
 from datetime import datetime, timedelta, timezone
 import logging
 
@@ -584,6 +584,58 @@ class EnterpriseRedisManager:
             )
         except Exception as e:
             logger.error(f"Error initializing cost key {daily_key}: {e}")
+
+    # ========================================================================
+    # Budget Percentage Calculation (Migration 006)
+    # ========================================================================
+
+    async def get_budget_percentage(
+        self,
+        user_id: str,
+        policy: Dict[str, Any],
+        limit_type: str = "daily"
+    ) -> Optional[float]:
+        """
+        Calculate budget usage percentage (0-100).
+
+        Args:
+            user_id: User identifier
+            policy: User's usage policy (must contain cost limit fields)
+            limit_type: "daily" or "monthly"
+
+        Returns:
+            Budget percentage (0.0-100.0) or None if limits not configured
+
+        Example:
+            >>> budget_pct = await redis_manager.get_budget_percentage(
+            ...     "user_123",
+            ...     {"use_daily_cost_limit": True, "daily_cost_limit": 10.0},
+            ...     "daily"
+            ... )
+            >>> if budget_pct and budget_pct >= 80:
+            ...     print(f"Warning: {budget_pct}% of budget used")
+        """
+        if limit_type == "daily":
+            use_limit = policy.get("use_daily_cost_limit", False)
+            cost_limit = policy.get("daily_cost_limit", 0.0)
+            current_cost = await self.get_daily_cost(user_id)
+        elif limit_type == "monthly":
+            use_limit = policy.get("use_monthly_cost_limit", False)
+            cost_limit = policy.get("monthly_cost_limit", 0.0)
+            current_cost = await self.get_monthly_cost(user_id)
+        else:
+            logger.warning(f"Invalid limit_type: {limit_type}, expected 'daily' or 'monthly'")
+            return None
+
+        # Return None if limits are not enabled or not configured
+        if not use_limit or not cost_limit or cost_limit <= 0:
+            return None
+
+        # Calculate percentage
+        percentage = (current_cost / cost_limit) * 100.0
+
+        # Round to 2 decimal places
+        return round(percentage, 2)
 
     # ========================================================================
     # TTFT Measurement & PEAK State Management (Migration 005)
