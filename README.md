@@ -519,6 +519,8 @@ llm-gateway/
 ### 빠른 링크
 
 - **[문서 인덱스](docs/DOCS.md)** - 전체 문서 가이드
+- **[정책 시스템](docs/정책_POLICIES.md)** - 토큰/비용 제한, RPM, PEAK 정책 ⭐ 신규
+- **[로그 구조](docs/로그_LOGS.md)** - token_usage_logs 스키마 및 쿼리 ⭐ 신규
 - **[프로바이더 설정 가이드](config/README.md)** - LLM 프로바이더 관리 ⭐ 신규
 - **[Redis Cluster 가이드](docs/redis-cluster.md)** - 10K+ 사용자 확장 가이드 ⭐ 신규
 - **[Kafka Workers 가이드](workers/README.md)** - 비동기 데이터 처리 ⭐ 신규
