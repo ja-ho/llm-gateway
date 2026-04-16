@@ -13,8 +13,9 @@ New Features:
 import redis.asyncio as aioredis
 from redis.asyncio.cluster import RedisCluster
 import os
+import socket
 import hashlib
-from typing import Optional, Union
+from typing import Optional, Union, Dict, Any
 from datetime import datetime, timedelta, timezone
 import logging
 
@@ -59,8 +60,13 @@ class EnterpriseRedisManager:
 
     async def _initialize_standalone(self):
         """Initialize standalone Redis connection."""
+        redis_url = os.getenv("REDIS_URL")
+        if not redis_url:
+            host = os.getenv("REDIS_HOST", "localhost")
+            port = os.getenv("REDIS_PORT", "6379")
+            redis_url = f"redis://{host}:{port}/0"
         self.redis = await aioredis.from_url(
-            os.getenv("REDIS_URL", "redis://localhost:6379/0"),
+            redis_url,
             encoding="utf-8",
             decode_responses=True,
             max_connections=500,  # Increased for 10K users (300 RPS peak)
@@ -68,9 +74,9 @@ class EnterpriseRedisManager:
             socket_connect_timeout=0.2,
             socket_keepalive=True,
             socket_keepalive_options={
-                1: 1,  # TCP_KEEPIDLE
-                2: 1,  # TCP_KEEPINTVL
-                3: 3,  # TCP_KEEPCNT
+                socket.TCP_KEEPIDLE: 1,
+                socket.TCP_KEEPINTVL: 1,
+                socket.TCP_KEEPCNT: 3,
             },
             retry_on_timeout=True,
             retry_on_error=[aioredis.ConnectionError, aioredis.TimeoutError],
@@ -104,9 +110,9 @@ class EnterpriseRedisManager:
             socket_connect_timeout=5.0,  # 5 second connect timeout
             socket_keepalive=True,
             socket_keepalive_options={
-                1: 1,  # TCP_KEEPIDLE
-                2: 1,  # TCP_KEEPINTVL
-                3: 3,  # TCP_KEEPCNT
+                socket.TCP_KEEPIDLE: 1,
+                socket.TCP_KEEPINTVL: 1,
+                socket.TCP_KEEPCNT: 3,
             },
             read_from_replicas=True,  # Enable read from replicas for better performance
             cluster_error_retry_attempts=3,
@@ -206,30 +212,67 @@ class EnterpriseRedisManager:
             return False
 
     # ========================================================================
-    # Distributed Lock for Cold Start
+    # Distributed Lock for Cold Start (FIXED: Lock ownership validation)
     # ========================================================================
 
-    async def acquire_lock(self, lock_key: str, ttl_seconds: int = 5) -> bool:
+    async def acquire_lock(self, lock_key: str, lock_value: str, ttl_seconds: int = 5) -> bool:
         """
-        Acquire distributed lock using SETNX.
+        Acquire distributed lock with ownership tracking (FIXED).
+
+        CRITICAL FIX: Now requires lock_value (UUID) for ownership validation.
 
         Args:
             lock_key: Lock key name
+            lock_value: Unique value (UUID) to identify lock owner
             ttl_seconds: Lock TTL (auto-release after timeout)
 
         Returns:
             True if lock acquired, False if already locked
+
+        Usage:
+            lock_value = str(uuid.uuid4())
+            if await redis_manager.acquire_lock("lock:key", lock_value, 5):
+                try:
+                    # Critical section
+                    ...
+                finally:
+                    await redis_manager.release_lock("lock:key", lock_value)
         """
         try:
-            return await self.set(lock_key, "1", ex=ttl_seconds, nx=True)
+            return await self.set(lock_key, lock_value, ex=ttl_seconds, nx=True)
         except Exception as e:
             logger.error(f"Error acquiring lock {lock_key}: {e}")
             return False
 
-    async def release_lock(self, lock_key: str):
-        """Release distributed lock."""
+    async def release_lock(self, lock_key: str, lock_value: str):
+        """
+        Safe lock release with ownership validation (FIXED).
+
+        CRITICAL FIX: Uses Lua script to ensure only the lock owner can release.
+
+        This prevents the scenario where:
+        1. Process A acquires lock (TTL: 5s)
+        2. Process A is slow (DB delay)
+        3. Lock expires at 5s
+        4. Process B acquires lock
+        5. Process A finishes and calls release_lock
+        6. Without validation: Process A would delete Process B's lock!
+        7. With validation: Process A's release is ignored (not the owner)
+
+        Args:
+            lock_key: Lock key name
+            lock_value: UUID that was used to acquire the lock
+        """
+        # Lua script: Only delete if value matches (atomic operation)
+        lua_script = """
+        if redis.call("get", KEYS[1]) == ARGV[1] then
+            return redis.call("del", KEYS[1])
+        else
+            return 0
+        end
+        """
         try:
-            await self.delete(lock_key)
+            await self.redis.eval(lua_script, 1, lock_key, lock_value)
         except Exception as e:
             logger.error(f"Error releasing lock {lock_key}: {e}")
 
@@ -386,28 +429,449 @@ class EnterpriseRedisManager:
         value = await self.get(key)
         return int(value) if value else 0
 
-    async def increment_usage(self, scope: str, identifier: str, tokens: int):
+    async def increment_usage(self, scope: str, identifier: str, tokens: int, date_str: str = None):
         """
-        Legacy method: Increment token usage counter.
+        Ultra-fast token increment (fixed: signature + TTL overwrite bug).
 
-        DEPRECATED: Use direct incrby() for better performance.
+        CRITICAL FIX:
+        - Added date_str parameter (was causing TypeError)
+        - Removed TTL overwrite (preserves staggered expiration set by Cold Start)
+
+        Args:
+            scope: "daily" or "monthly" (currently unused, kept for compatibility)
+            identifier: user_id
+            tokens: token count to increment
+            date_str: Optional date string (YYYYMMDD), defaults to today
+
+        Performance: Pure INCRBY only (no TTL writes)
+        TTL is managed by custom_callback.py's Cold Start logic with staggered expiration.
         """
-        today = datetime.now(timezone.utc).strftime("%Y%m%d")
-        month = datetime.now(timezone.utc).strftime("%Y%m")
+        if not identifier:
+            identifier = "global"
 
-        if identifier:
-            daily_key = f"usage:daily:{identifier}:{today}"
-            monthly_key = f"usage:monthly:{identifier}:{month}"
+        today = date_str or datetime.now(timezone.utc).strftime("%Y%m%d")
+        month = today[:6]  # "202604"
+
+        daily_key = f"usage:daily:{identifier}:{today}"
+        monthly_key = f"usage:monthly:{identifier}:{month}"
+
+        # INCRBY only (no TTL overwrite!)
+        # TTL is set once during Cold Start with staggered expiration
+        try:
+            async with self.pipeline(transaction=True) as pipe:
+                pipe.incrby(daily_key, tokens)
+                pipe.incrby(monthly_key, tokens)
+                await pipe.execute()
+        except Exception as e:
+            logger.error(f"Error incrementing usage for {identifier}: {e}")
+
+    # ========================================================================
+    # Cost Tracking Methods (Migration 005)
+    # ========================================================================
+
+    async def get_daily_cost(self, user_id: str, date_str: str = None) -> float:
+        """
+        Get daily cost usage from Redis.
+
+        Args:
+            user_id: User identifier
+            date_str: Date string (YYYYMMDD), defaults to today
+
+        Returns:
+            Current cost in USD (float)
+        """
+        today = date_str or datetime.now(timezone.utc).strftime("%Y%m%d")
+        key = f"cost:daily:{user_id}:{today}"
+
+        try:
+            value = await self.get(key)
+            return float(value) if value else 0.0
+        except Exception as e:
+            logger.error(f"Error getting daily cost for {user_id}: {e}")
+            return 0.0
+
+    async def get_monthly_cost(self, user_id: str, month_str: str = None) -> float:
+        """
+        Get monthly cost usage from Redis.
+
+        Args:
+            user_id: User identifier
+            month_str: Month string (YYYYMM), defaults to current month
+
+        Returns:
+            Current cost in USD (float)
+        """
+        month = month_str or datetime.now(timezone.utc).strftime("%Y%m")
+        key = f"cost:monthly:{user_id}:{month}"
+
+        try:
+            value = await self.get(key)
+            return float(value) if value else 0.0
+        except Exception as e:
+            logger.error(f"Error getting monthly cost for {user_id}: {e}")
+            return 0.0
+
+    async def increment_cost(
+        self,
+        user_id: str,
+        cost_usd: float,
+        date_str: str = None
+    ):
+        """
+        Increment cost tracking for daily and monthly counters.
+
+        Uses INCRBYFLOAT for precise decimal arithmetic.
+        Skips increment if cost_usd <= 0.0 (free model optimization).
+
+        Args:
+            user_id: User identifier
+            cost_usd: Cost in USD to add (e.g., 0.0045)
+            date_str: Date string (YYYYMMDD), defaults to today
+
+        Performance: ~2ms (2x INCRBYFLOAT operations)
+        """
+        if cost_usd <= 0.0:
+            # Skip for free models (performance optimization)
+            return
+
+        today = date_str or datetime.now(timezone.utc).strftime("%Y%m%d")
+        month = today[:6]  # "202604"
+
+        daily_key = f"cost:daily:{user_id}:{today}"
+        monthly_key = f"cost:monthly:{user_id}:{month}"
+
+        try:
+            async with self.pipeline(transaction=True) as pipe:
+                # INCRBYFLOAT supports precise decimal increment
+                pipe.incrbyfloat(daily_key, cost_usd)
+                pipe.incrbyfloat(monthly_key, cost_usd)
+                await pipe.execute()
+
+            logger.debug(
+                f"Cost incremented: user={user_id}, cost=${cost_usd:.6f}, "
+                f"daily_key={daily_key}, monthly_key={monthly_key}"
+            )
+        except Exception as e:
+            logger.error(f"Error incrementing cost for {user_id}: {e}")
+            # Fail-open: Don't block on cost tracking errors
+
+    async def initialize_cost_key_with_expiration(
+        self,
+        user_id: str,
+        initial_cost: float,
+        date_str: str
+    ):
+        """
+        Initialize cost key with staggered expiration (Cold Start).
+
+        Args:
+            user_id: User identifier
+            initial_cost: Initial cost value (from DB or 0.0)
+            date_str: Date string (YYYYMMDD)
+        """
+        daily_key = f"cost:daily:{user_id}:{date_str}"
+
+        # Calculate staggered expiration (same pattern as token keys)
+        expiration = self.calculate_staggered_expiration(user_id)
+
+        try:
+            await self.redis.set(daily_key, str(initial_cost))
+            await self.redis.expireat(daily_key, int(expiration.timestamp()))
+
+            logger.debug(
+                f"Initialized cost key {daily_key} with value={initial_cost}, "
+                f"expiration={expiration.isoformat()}"
+            )
+        except Exception as e:
+            logger.error(f"Error initializing cost key {daily_key}: {e}")
+
+    # ========================================================================
+    # Budget Percentage Calculation (Migration 006)
+    # ========================================================================
+
+    async def get_budget_percentage(
+        self,
+        user_id: str,
+        policy: Dict[str, Any],
+        limit_type: str = "daily"
+    ) -> Optional[float]:
+        """
+        Calculate budget usage percentage (0-100).
+
+        Args:
+            user_id: User identifier
+            policy: User's usage policy (must contain cost limit fields)
+            limit_type: "daily" or "monthly"
+
+        Returns:
+            Budget percentage (0.0-100.0) or None if limits not configured
+
+        Example:
+            >>> budget_pct = await redis_manager.get_budget_percentage(
+            ...     "user_123",
+            ...     {"use_daily_cost_limit": True, "daily_cost_limit": 10.0},
+            ...     "daily"
+            ... )
+            >>> if budget_pct and budget_pct >= 80:
+            ...     print(f"Warning: {budget_pct}% of budget used")
+        """
+        if limit_type == "daily":
+            use_limit = policy.get("use_daily_cost_limit", False)
+            cost_limit = policy.get("daily_cost_limit", 0.0)
+            current_cost = await self.get_daily_cost(user_id)
+        elif limit_type == "monthly":
+            use_limit = policy.get("use_monthly_cost_limit", False)
+            cost_limit = policy.get("monthly_cost_limit", 0.0)
+            current_cost = await self.get_monthly_cost(user_id)
         else:
-            daily_key = f"usage:daily:global:{today}"
-            monthly_key = f"usage:monthly:global:{month}"
+            logger.warning(f"Invalid limit_type: {limit_type}, expected 'daily' or 'monthly'")
+            return None
 
-        async with self.pipeline(transaction=True) as pipe:
-            pipe.incrby(daily_key, tokens)
-            pipe.expire(daily_key, 86400 * 2)  # 2 days
-            pipe.incrby(monthly_key, tokens)
-            pipe.expire(monthly_key, 86400 * 40)  # 40 days
-            await pipe.execute()
+        # Return None if limits are not enabled or not configured
+        if not use_limit or not cost_limit or cost_limit <= 0:
+            return None
+
+        # Calculate percentage
+        percentage = (current_cost / cost_limit) * 100.0
+
+        # Round to 2 decimal places
+        return round(percentage, 2)
+
+    # ========================================================================
+    # TTFT Measurement & PEAK State Management (Migration 005)
+    # ========================================================================
+
+    async def add_ttft_measurement(
+        self,
+        ttft_seconds: float,
+        request_id: str,
+        minute_key: str = None
+    ):
+        """
+        Add TTFT measurement to global sorted set.
+
+        Args:
+            ttft_seconds: Time to first token in seconds
+            request_id: Unique request identifier (UUID)
+            minute_key: Minute key (YYYYMMDDHHMM), defaults to current minute
+
+        Redis key: ttft:global:{minute} → SORTED SET
+        Score: TTFT in seconds
+        Member: request_id (UUID)
+        TTL: 5 minutes (300 seconds)
+        """
+        if minute_key is None:
+            minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+
+        key = f"ttft:global:{minute_key}"
+
+        try:
+            # Add to sorted set (score = TTFT value)
+            await self.redis.zadd(key, {request_id: ttft_seconds})
+
+            # Set TTL on first write
+            ttl = await self.redis.ttl(key)
+            if ttl == -1:  # No TTL set
+                await self.redis.expire(key, 300)  # 5 minutes
+
+            logger.debug(
+                f"TTFT measurement added: key={key}, request={request_id}, "
+                f"ttft={ttft_seconds:.3f}s"
+            )
+        except Exception as e:
+            logger.error(f"Error adding TTFT measurement: {e}")
+            # Fail-open: Don't block on TTFT tracking errors
+
+    async def get_ttft_percentile(
+        self,
+        percentile: int,
+        minute_key: str = None
+    ) -> tuple[float, int]:
+        """
+        Calculate TTFT percentile from global sorted set.
+
+        Args:
+            percentile: Percentile to calculate (0-100)
+            minute_key: Minute key (YYYYMMDDHHMM), defaults to current minute
+
+        Returns:
+            (percentile_value, sample_count)
+            percentile_value: TTFT value at percentile (seconds)
+            sample_count: Number of samples in sorted set
+        """
+        if minute_key is None:
+            minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+
+        key = f"ttft:global:{minute_key}"
+
+        try:
+            # Get total count
+            count = await self.redis.zcard(key)
+            if count == 0:
+                return (0.0, 0)
+
+            # Calculate index for percentile
+            # p75 of 100 samples = index 74 (0-indexed)
+            index = int((percentile / 100.0) * count) - 1
+            index = max(0, min(index, count - 1))  # Clamp to valid range
+
+            # Get value at index (ZRANGE with scores)
+            result = await self.redis.zrange(key, index, index, withscores=True)
+
+            if result:
+                ttft_value = float(result[0][1])  # (member, score)
+                return (ttft_value, count)
+            else:
+                return (0.0, count)
+
+        except Exception as e:
+            logger.error(f"Error calculating TTFT percentile: {e}")
+            return (0.0, 0)
+
+    async def get_peak_state(self, user_id: str) -> str:
+        """
+        Get user's PEAK state.
+
+        Args:
+            user_id: User identifier
+
+        Returns:
+            "PEAK" or None
+        """
+        key = f"peak_state:{user_id}"
+
+        try:
+            state = await self.get(key)
+            return state  # "PEAK" or None
+        except Exception as e:
+            logger.error(f"Error getting PEAK state for {user_id}: {e}")
+            return None
+
+    async def set_peak_state(
+        self,
+        user_id: str,
+        state: str,
+        reason: dict = None,
+        ttl: int = 86400  # 24 hours
+    ):
+        """
+        Set user's PEAK state.
+
+        Args:
+            user_id: User identifier
+            state: "PEAK" or None (delete)
+            reason: Reason for PEAK entry (4-AND condition details)
+            ttl: TTL in seconds (default: 24 hours)
+        """
+        state_key = f"peak_state:{user_id}"
+        reason_key = f"peak_reason:{user_id}"
+        peak_users_key = "peak_users"
+
+        try:
+            if state == "PEAK":
+                # Set PEAK state
+                await self.redis.set(state_key, "PEAK", ex=ttl)
+
+                # Save entry reason
+                if reason:
+                    import json
+                    await self.redis.set(reason_key, json.dumps(reason), ex=ttl)
+
+                # Add to PEAK users set
+                await self.redis.sadd(peak_users_key, user_id)
+
+                logger.info(f"User {user_id} entered PEAK state: {reason}")
+
+            else:
+                # Exit PEAK state
+                await self.redis.delete(state_key)
+                await self.redis.delete(reason_key)
+                await self.redis.srem(peak_users_key, user_id)
+
+                logger.info(f"User {user_id} exited PEAK state")
+
+        except Exception as e:
+            logger.error(f"Error setting PEAK state for {user_id}: {e}")
+
+    async def get_peak_users_count(self) -> int:
+        """
+        Get count of users currently in PEAK state.
+
+        Returns:
+            Number of users in PEAK state
+        """
+        try:
+            count = await self.redis.scard("peak_users")
+            return count
+        except Exception as e:
+            logger.error(f"Error getting PEAK users count: {e}")
+            return 0
+
+    async def check_evaluation_guard(
+        self,
+        user_id: str,
+        guard_seconds: int = 60
+    ) -> bool:
+        """
+        Check if PEAK evaluation should be skipped (guard period).
+
+        Args:
+            user_id: User identifier
+            guard_seconds: Guard period in seconds (default: 60)
+
+        Returns:
+            True if should skip evaluation (guard active)
+            False if should proceed with evaluation
+        """
+        key = f"last_eval:{user_id}"
+
+        try:
+            # Try to set guard with NX (only if not exists)
+            guard_set = await self.redis.set(key, "1", ex=guard_seconds, nx=True)
+
+            # If guard_set is True, guard was not active (can proceed)
+            # If guard_set is False, guard was active (should skip)
+            return not guard_set
+
+        except Exception as e:
+            logger.error(f"Error checking evaluation guard: {e}")
+            return False  # Fail-open: Allow evaluation on error
+
+    async def increment_low_sample_streak(self, user_id: str) -> int:
+        """
+        Increment low sample streak counter for PEAK exit fallback.
+
+        Args:
+            user_id: User identifier
+
+        Returns:
+            New streak count
+        """
+        key = f"low_sample_streak:{user_id}"
+
+        try:
+            count = await self.redis.incr(key)
+            if count == 1:
+                # Set TTL on first increment (24 hours)
+                await self.redis.expire(key, 86400)
+            return count
+        except Exception as e:
+            logger.error(f"Error incrementing low sample streak: {e}")
+            return 0
+
+    async def reset_low_sample_streak(self, user_id: str):
+        """
+        Reset low sample streak counter.
+
+        Args:
+            user_id: User identifier
+        """
+        key = f"low_sample_streak:{user_id}"
+
+        try:
+            await self.redis.delete(key)
+        except Exception as e:
+            logger.error(f"Error resetting low sample streak: {e}")
 
 
 # Global singleton instance

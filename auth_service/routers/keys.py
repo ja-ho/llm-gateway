@@ -356,8 +356,8 @@ async def refresh_jwt_token(
             user_id=user.user_id,
             email=user.email,
             name=user.name,
-            team_id=str(db_user.get("team_id")) if db_user.get("team_id") else None,
-            team_name=db_user.get("team_name"),
+            group_id=db_user.get("group_id"),  # int (BIGINT) or None
+            group_name=db_user.get("group_name"),
             role=db_user.get("role", "user"),
             allowed_models=db_user.get("allowed_models"),
             expiry_hours=expiry_hours  # Custom expiry!

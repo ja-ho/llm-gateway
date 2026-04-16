@@ -43,7 +43,8 @@ services:
 
   # LiteLLM Proxy
   litellm:
-    image: ghcr.io/berriai/litellm:main-latest
+    build: ./litellm
+    image: llm-gateway-litellm:latest
     container_name: llm-gateway-litellm
     command:
       - --config
@@ -53,8 +54,7 @@ services:
     ports:
       - "4000:4000"
     environment:
-      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-sk-1234}
-      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/llm_gateway
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/litellm_db
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - STORE_MODEL_IN_DB=True
@@ -93,7 +93,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:4000/health/liveliness"]
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:4000/health/liveliness', timeout=3.0).raise_for_status()"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -118,7 +118,7 @@ services:
       - ENVIRONMENT=${ENVIRONMENT:-dev}
       - SSO_MOCK=${SSO_MOCK:-true}
 
-      # Redis
+      # Redis (OPTIONAL - runs in stateless JWT mode if unavailable)
       - REDIS_URL=redis://redis:6379
 
       # PostgreSQL
@@ -131,8 +131,6 @@ services:
       # LiteLLM
       - LITELLM_PROXY_URL=http://litellm:4000
       - LITELLM_PUBLIC_URL=${LITELLM_PUBLIC_URL:-http://localhost:4000}
-      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-sk-1234}
-
       # Session
       - SESSION_SECRET=${SESSION_SECRET:-change-me-in-production}
       - SESSION_TTL=${SESSION_TTL:-3600}
@@ -161,9 +159,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
-      # litellm dependency removed - using retry logic in code instead
+      # Redis removed - optional dependency, runs in stateless mode if unavailable
     healthcheck:
       test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health', timeout=3.0)"]
       interval: 30s
@@ -293,7 +289,7 @@ services:
       dockerfile_inline: |
         FROM python:3.11-slim
         WORKDIR /app
-        RUN pip install --no-cache-dir kafka-python elasticsearch asyncpg
+        RUN pip install --no-cache-dir kafka-python elasticsearch==8.11.1 asyncpg
         COPY tools/batch_worker.py /app/
         CMD ["python", "batch_worker.py"]
     container_name: llm-gateway-batch-worker
@@ -369,8 +365,6 @@ services:
       - "5601:5601"
     environment:
       - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
-      - ELASTICSEARCH_USERNAME=elastic
-      - ELASTICSEARCH_PASSWORD=${ELASTIC_PASSWORD:-}
       - SERVER_NAME=llm-gateway-kibana
       - SERVER_HOST=0.0.0.0
       # Disable security for local development
@@ -429,8 +423,11 @@ services:
     environment:
       - VECTOR_LOG=info
       - KAFKA_BROKERS=kafka:9092
+      - ELASTICSEARCH_ENDPOINT=http://elasticsearch:9200
       - CLICKHOUSE_URL=http://clickhouse:8123
       - CLICKHOUSE_DB=llm_gateway
+      - CLICKHOUSE_USER=default
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:-}
     depends_on:
       kafka:
         condition: service_healthy

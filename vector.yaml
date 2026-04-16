@@ -1,5 +1,5 @@
 # Vector Configuration for LLM Gateway
-# Collects JSON logs from LiteLLM stdout and forwards to Kafka
+# Collects JSON logs from LiteLLM stdout and forwards to Kafka, Elasticsearch, ClickHouse, S3
 #
 # Deployment Options:
 # 1. Sidecar: Deploy Vector as sidecar container in same Pod (recommended)
@@ -10,25 +10,24 @@
 # Data Source: LiteLLM Stdout
 # ============================================================================
 sources:
-  litellm_stdout:
-    type: exec
-    mode: streaming
-    command:
-      - tail
-      - -f
-      - /var/log/litellm/stdout.log  # LiteLLM stdout redirected to file
-    # Alternative for Kubernetes sidecar:
-    # type: kubernetes_logs
-    # pod_annotation_fields:
-    #   container_name: "litellm"
+  # K8s sidecar source (uncomment for Kubernetes deployment)
+  # litellm_stdout:
+  #   type: exec
+  #   mode: streaming
+  #   command:
+  #     - tail
+  #     - -f
+  #     - /var/log/litellm/stdout.log
+  #   # type: kubernetes_logs
+  #   # pod_annotation_fields:
+  #   #   container_name: "litellm"
 
-  # Alternative: Read from Docker stdout
+  # Docker Compose source
   litellm_docker:
     type: docker_logs
     include_containers:
-      - litellm-proxy
-    # Only process JSON logs
-    exclude_messages: "^(?!\\{)"  # Filter non-JSON lines
+      - llm-gateway-litellm
+    # Non-JSON lines are filtered by parse_json transform (is_json guard + abort)
 
 # ============================================================================
 # Transforms: Parse and Enrich
@@ -38,11 +37,12 @@ transforms:
   parse_json:
     type: remap
     inputs:
-      - litellm_stdout
       - litellm_docker
     source: |
-      # Parse JSON
-      . = parse_json!(.message)
+      # Cast bytes to string, drop non-JSON silently
+      msg = string!(.message)
+      if !is_json(msg) { abort }
+      . = parse_json!(msg)
 
       # Add Vector metadata
       .vector_timestamp = now()
@@ -54,8 +54,8 @@ transforms:
       }
 
       # Process multiple event types (LLM usage + analytics/audit events)
-      valid_events = ["llm_usage", "llm_failure", "session_event", "api_request", "tool_permission", "tool_execution", "code_modification", "git_activity"]
-      if !contains(valid_events, .event_type) {
+      valid_events = ["llm_usage", "llm_failure", "session_event", "api_request", "tool_permission", "tool_execution", "code_modification", "git_activity", "llm_raw_request"]
+      if !includes(valid_events, .event_type) {
         abort
       }
 
@@ -65,27 +65,48 @@ transforms:
     inputs:
       - parse_json
     source: |
+      # Flatten nested tokens object to match ClickHouse schema
+      if exists(.tokens) {
+        .prompt_tokens = to_int(get(.tokens, ["prompt"]) ?? 0) ?? 0
+        .completion_tokens = to_int(get(.tokens, ["completion"]) ?? 0) ?? 0
+        .total_tokens = to_int(get(.tokens, ["total"]) ?? 0) ?? 0
+        del(.tokens)
+      }
+
+      # Flatten nested metadata fields to top-level columns
+      if is_object(.metadata) {
+        .group_id = get(.metadata, ["group_id"]) ?? ""
+        .group_name = get(.metadata, ["group_name"]) ?? ""
+        .role = get(.metadata, ["role"]) ?? ""
+        .agent_id = get(.metadata, ["agent_id"]) ?? ""
+        .agent_name = get(.metadata, ["agent_name"]) ?? ""
+        .agent_type = get(.metadata, ["agent_type"]) ?? ""
+        .session_id = get(.metadata, ["session_id"]) ?? ""
+        .policy_mode = get(.metadata, ["policy_mode"]) ?? ""
+        .fallback_applied = get(.metadata, ["fallback_applied"]) ?? false
+        .original_model = get(.metadata, ["original_model"]) ?? ""
+        .rpm_throttled = get(.metadata, ["rpm_throttled"]) ?? false
+      }
+
       # Calculate cost (example: $0.01 per 1000 tokens for Claude Sonnet)
-      if exists(.tokens.total) {
-        model_cost_per_1k = if contains(.model, "claude-3-5-sonnet") {
+      if exists(.total_tokens) && to_int(.total_tokens) ?? 0 > 0 {
+        model_cost_per_1k = if contains(string!(.model), "claude-3-5-sonnet") {
           0.015
-        } else if contains(.model, "claude-3-haiku") {
+        } else if contains(string!(.model), "claude-3-haiku") {
           0.0008
-        } else if contains(.model, "gpt-4") {
+        } else if contains(string!(.model), "gpt-4") {
           0.03
         } else {
           0.01
         }
 
-        .estimated_cost = (.tokens.total / 1000.0) * model_cost_per_1k
+        .estimated_cost = (to_float!(.total_tokens) / 1000.0) * model_cost_per_1k
       }
 
-      # Extract date components for partitioning
-      if exists(.timestamp) {
-        parsed_time = parse_timestamp!(.timestamp, format: "%+")
-        .date = format_timestamp!(parsed_time, format: "%Y-%m-%d")
-        .hour = format_timestamp!(parsed_time, format: "%H")
-      }
+      # Remove Vector-added fields not in ClickHouse schema
+      # Note: date/hour are NOT sent — ClickHouse computes them via DEFAULT from timestamp
+      del(.vector_timestamp)
+      del(.source_host)
 
   # Filter (optional: remove test traffic, etc.)
   filter:
@@ -104,16 +125,43 @@ transforms:
     route:
       llm_usage: '.event_type == "llm_usage"'
       session_event: '.event_type == "session_event"'
-      api_request: '.event_type == "api_request"'
-      tool_permission: '.event_type == "tool_permission"'
-      tool_execution: '.event_type == "tool_execution"'
-      code_modification: '.event_type == "code_modification"'
-      git_activity: '.event_type == "git_activity"'
+      # api_request: '.event_type == "api_request"'
+      # tool_permission: '.event_type == "tool_permission"'
+      # tool_execution: '.event_type == "tool_execution"'
+      # code_modification: '.event_type == "code_modification"'
+      # git_activity: '.event_type == "git_activity"'
       audit_events: '.event_type == "tool_permission" || .event_type == "tool_execution" || .event_type == "api_request"'
       code_activity: '.event_type == "code_modification" || .event_type == "git_activity"'
+      llm_raw_request: '.event_type == "llm_raw_request"'
+      es_eligible: '.event_type != "llm_raw_request"'
+
+  # Convert metadata object to JSON string for ClickHouse (String column)
+  # Elasticsearch/Kafka keep metadata as object; only ClickHouse needs string
+  clickhouse_prepare:
+    type: remap
+    inputs:
+      - filter
+    source: |
+      if is_object(.metadata) {
+        .metadata = encode_json(.metadata)
+      } else if !exists(.metadata) {
+        .metadata = "{}"
+      }
+
+  # Route for ClickHouse sinks (after metadata serialization)
+  clickhouse_route:
+    type: route
+    inputs:
+      - clickhouse_prepare
+    route:
+      llm_usage: '.event_type == "llm_usage"'
+      session_event: '.event_type == "session_event"'
+      audit_events: '.event_type == "tool_permission" || .event_type == "tool_execution" || .event_type == "api_request"'
+      code_activity: '.event_type == "code_modification" || .event_type == "git_activity"'
+      llm_raw_request: '.event_type == "llm_raw_request"'
 
 # ============================================================================
-# Sinks: Kafka, ClickHouse, PostgreSQL
+# Sinks: Kafka, Elasticsearch, ClickHouse, File, S3
 # ============================================================================
 sinks:
   # Primary: Kafka (fan-out to multiple consumers)
@@ -121,9 +169,8 @@ sinks:
     type: kafka
     inputs:
       - filter
-    # Kubernetes service name for Kafka
-    bootstrap_servers: "${KAFKA_BROKERS:-llm-kafka-kafka-bootstrap.llm-gateway.svc.cluster.local:9092}"
-    topic: litellm-logs  # Match topic in k8s/kafka.yaml
+    bootstrap_servers: "${KAFKA_BROKERS:-kafka:9092}"
+    topic: litellm-logs
     encoding:
       codec: json
     compression: snappy
@@ -137,8 +184,8 @@ sinks:
     librdkafka_options:
       "client.id": "vector-litellm"
       "compression.type": "snappy"
-      "linger.ms": "100"  # Batch for 100ms
-      "acks": "1"         # Leader acknowledgment (fast)
+      "linger.ms": "100"
+      "acks": "1"
       "max.in.flight.requests.per.connection": "5"
 
     # Buffer settings (handle backpressure)
@@ -147,50 +194,44 @@ sinks:
       max_size: 10737418240  # 10GB disk buffer
       when_full: block
 
-  # Secondary: Elasticsearch (log analysis)
-  # Note: Batch worker will consume from Kafka and write to Elasticsearch
-  # This direct sink is optional (for real-time indexing)
+  # Secondary: Elasticsearch (log analysis, real-time indexing)
+  # Note: llm_raw_request events excluded — metadata type conflict (string vs object)
   elasticsearch_logs:
     type: elasticsearch
     inputs:
-      - filter
-    # Kubernetes service name for Elasticsearch
-    endpoint: "${ELASTICSEARCH_ENDPOINT:-http://elasticsearch-http.llm-gateway.svc.cluster.local:9200}"
-    index: litellm-logs  # Match index in k8s/elasticsearch.yaml
-
-    # High-performance bulk insert
+      - route_by_event_type.es_eligible
+    endpoints:
+      - "${ELASTICSEARCH_ENDPOINT:-http://elasticsearch:9200}"
+    api_version: v8
+    mode: bulk
     bulk:
-      index: "litellm-logs"
-      action: create
+      index: litellm-logs
     batch:
-      max_events: 1000    # Batch 1k events
-      timeout_secs: 5     # Or every 5 seconds
-
-    # Encoding
-    encoding:
-      codec: json
-
-    # Buffer settings
+      max_events: 1000
+      timeout_secs: 5
     buffer:
       type: disk
       max_size: 5368709120  # 5GB disk buffer
       when_full: block
 
-  # ClickHouse Sinks (by event type)
+  # ClickHouse Sinks (via HTTP interface — Vector 0.34.0 has no native clickhouse sink)
 
   # LLM Usage Logs
   clickhouse_llm_usage:
-    type: clickhouse
+    type: http
     inputs:
-      - route_by_event_type.llm_usage
-    endpoint: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}"
-    database: llm_gateway
-    table: llm_usage_logs
+      - clickhouse_route.llm_usage
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&input_format_skip_unknown_fields=1&date_time_input_format=best_effort&query=INSERT+INTO+llm_usage_logs+FORMAT+JSONEachRow"
+    method: post
+    encoding:
+      codec: json
+    request:
+      headers:
+        X-ClickHouse-User: "${CLICKHOUSE_USER:-default}"
+        X-ClickHouse-Key: "${CLICKHOUSE_PASSWORD:-}"
     batch:
       max_events: 10000
       timeout_secs: 10
-    encoding:
-      codec: json
     buffer:
       type: disk
       max_size: 2147483648  # 2GB
@@ -198,17 +239,20 @@ sinks:
 
   # Session Events
   clickhouse_session_events:
-    type: clickhouse
+    type: http
     inputs:
-      - route_by_event_type.session_event
-    endpoint: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}"
-    database: llm_gateway
-    table: session_events
+      - clickhouse_route.session_event
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&input_format_skip_unknown_fields=1&date_time_input_format=best_effort&query=INSERT+INTO+session_events+FORMAT+JSONEachRow"
+    method: post
+    encoding:
+      codec: json
+    request:
+      headers:
+        X-ClickHouse-User: "${CLICKHOUSE_USER:-default}"
+        X-ClickHouse-Key: "${CLICKHOUSE_PASSWORD:-}"
     batch:
       max_events: 5000
       timeout_secs: 10
-    encoding:
-      codec: json
     buffer:
       type: disk
       max_size: 1073741824  # 1GB
@@ -216,17 +260,20 @@ sinks:
 
   # Audit Events (combined: tool_permission, tool_execution, api_request)
   clickhouse_audit_events:
-    type: clickhouse
+    type: http
     inputs:
-      - route_by_event_type.audit_events
-    endpoint: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}"
-    database: llm_gateway
-    table: audit_events
+      - clickhouse_route.audit_events
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&input_format_skip_unknown_fields=1&date_time_input_format=best_effort&query=INSERT+INTO+audit_events+FORMAT+JSONEachRow"
+    method: post
+    encoding:
+      codec: json
+    request:
+      headers:
+        X-ClickHouse-User: "${CLICKHOUSE_USER:-default}"
+        X-ClickHouse-Key: "${CLICKHOUSE_PASSWORD:-}"
     batch:
       max_events: 10000
       timeout_secs: 10
-    encoding:
-      codec: json
     buffer:
       type: disk
       max_size: 2147483648  # 2GB
@@ -234,20 +281,44 @@ sinks:
 
   # Code Activity (combined: code_modification, git_activity)
   clickhouse_code_activity:
-    type: clickhouse
+    type: http
     inputs:
-      - route_by_event_type.code_activity
-    endpoint: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}"
-    database: llm_gateway
-    table: code_activity
+      - clickhouse_route.code_activity
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&input_format_skip_unknown_fields=1&date_time_input_format=best_effort&query=INSERT+INTO+code_activity+FORMAT+JSONEachRow"
+    method: post
+    encoding:
+      codec: json
+    request:
+      headers:
+        X-ClickHouse-User: "${CLICKHOUSE_USER:-default}"
+        X-ClickHouse-Key: "${CLICKHOUSE_PASSWORD:-}"
     batch:
       max_events: 5000
       timeout_secs: 15
-    encoding:
-      codec: json
     buffer:
       type: disk
       max_size: 1073741824  # 1GB
+      when_full: block
+
+  # LLM Raw Requests (prompt/completion messages for session replay)
+  clickhouse_raw_requests:
+    type: http
+    inputs:
+      - clickhouse_route.llm_raw_request
+    uri: "${CLICKHOUSE_ENDPOINT:-http://clickhouse:8123}/?database=${CLICKHOUSE_DB:-llm_gateway}&input_format_skip_unknown_fields=1&date_time_input_format=best_effort&query=INSERT+INTO+llm_raw_requests+FORMAT+JSONEachRow"
+    method: post
+    encoding:
+      codec: json
+    request:
+      headers:
+        X-ClickHouse-User: "${CLICKHOUSE_USER:-default}"
+        X-ClickHouse-Key: "${CLICKHOUSE_PASSWORD:-}"
+    batch:
+      max_events: 5000
+      timeout_secs: 10
+    buffer:
+      type: disk
+      max_size: 5368709120  # 5GB (raw messages are larger)
       when_full: block
 
   # Tertiary: File backup (debugging & disaster recovery)
@@ -258,43 +329,29 @@ sinks:
     path: /var/log/vector/litellm-usage-%Y-%m-%d.log
     encoding:
       codec: json
-
-    # Compression for long-term storage
     compression: gzip
-
-    # Rotation
-    rotation:
-      max_bytes: 1073741824  # 1GB per file
-      max_files: 30          # Keep 30 days
 
   # Optional: S3 for long-term archival
-  s3_archive:
-    type: aws_s3
-    inputs:
-      - filter
-    bucket: "${S3_BUCKET:-llm-usage-logs}"
-    region: "${AWS_REGION:-us-east-1}"
-    key_prefix: "litellm-usage/year=%Y/month=%m/day=%d/"
+  # s3_archive:
+  #   type: aws_s3
+  #   inputs:
+  #     - filter
+  #   bucket: "${S3_BUCKET:-llm-usage-logs}"
+  #   region: "${AWS_REGION:-us-east-1}"
+  #   key_prefix: "litellm-usage/year=%Y/month=%m/day=%d/"
+  #   encoding:
+  #     codec: json
+  #   compression: gzip
+  #   batch:
+  #     max_bytes: 104857600  # 100MB per S3 object
+  #     timeout_secs: 300     # Or every 5 minutes
 
-    encoding:
-      codec: json
-    compression: gzip
-
-    # High-performance batching
-    batch:
-      max_bytes: 104857600  # 100MB per S3 object
-      timeout_secs: 300     # Or every 5 minutes
-
-    # Lifecycle (move to Glacier after 90 days via S3 lifecycle policy)
-
-  # Optional: Prometheus metrics exporter
+  # Prometheus metrics exporter
   prometheus_metrics:
     type: prometheus_exporter
+    inputs:
+      - filter
     address: 0.0.0.0:9598
-    # Exposes:
-    # - vector_events_processed_total
-    # - vector_buffer_events
-    # - etc.
 
 # ============================================================================
 # Global Configuration
@@ -302,15 +359,7 @@ sinks:
 api:
   enabled: true
   address: 0.0.0.0:8686
-  # Access at http://localhost:8686/graphql
 
-# Logging
-log_schema:
-  host_key: hostname
-  message_key: message
-  timestamp_key: timestamp
-
-# Health check
-healthcheck:
+healthchecks:
   enabled: true
-  require_healthy: true
+  require_healthy: false

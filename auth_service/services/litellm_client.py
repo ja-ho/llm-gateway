@@ -35,8 +35,7 @@ class LiteLLMClient:
 
     def __init__(self):
         self.base_url = settings.litellm_proxy_url.rstrip("/")
-        self.master_key = settings.litellm_master_key
-        self.headers = {"Authorization": f"Bearer {self.master_key}"}
+        self.headers = {}
         self.timeout = httpx.Timeout(10.0, connect=5.0)
 
     @retry(

@@ -8,10 +8,10 @@ import redis.asyncio as aioredis
 
 from auth_service.config import settings
 from auth_service.services import SessionService, SSOService
+from auth_service.services.database_client import db_client as db_manager
 from auth_service.utils import get_redis
 from auth_service.dependencies import get_session_cookie, get_session_service
 from auth_service.jwt_generator import get_jwt_generator
-from database import db_manager
 
 logger = logging.getLogger(__name__)
 
@@ -32,18 +32,24 @@ async def sso_redirect(
         user_data = sso_service.get_mock_user()
         user_id = user_data["user_id"]
 
-        # Auto-provision user in database (creates team if needed)
-        await db_manager.auto_provision_user(
+        # Auto-provision user in database (creates group if needed)
+        db_user_id = await db_manager.auto_provision_user(
             user_id=user_id,
             email=user_data["email"],
             name=user_data["name"],
-            team_name=user_data.get("team_name"),
+            group_name=user_data.get("team_name"),
             role=user_data.get("role", "user"),
             username=user_data.get("username", user_id)
         )
 
-        # Fetch fresh user info from DB (to get team_id)
-        db_user = await db_manager.get_user_policy(user_id)
+        if not db_user_id:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to provision user"
+            )
+
+        # Fetch fresh user info from DB (to get group_id)
+        db_user = await db_manager.get_user_policy(db_user_id)
 
         # Determine JWT expiry based on role (security-based)
         role = db_user.get("role", "user")
@@ -61,8 +67,8 @@ async def sso_redirect(
             user_id=user_id,
             email=user_data["email"],
             name=user_data["name"],
-            team_id=str(db_user.get("team_id")) if db_user.get("team_id") else None,
-            team_name=db_user.get("team_name"),
+            group_id=db_user.get("group_id"),  # int (BIGINT) or None
+            group_name=db_user.get("group_name"),
             role=role,
             allowed_models=db_user.get("allowed_models"),
             expiry_hours=expiry_hours
@@ -72,23 +78,46 @@ async def sso_redirect(
 
         # Store JWT in session data
         user_data["jwt"] = enriched_jwt
+        user_data["group_id"] = db_user.get("group_id")
+        user_data["group_name"] = db_user.get("group_name")
 
         # Create session
         session_id = await session_service.create_session(user_data)
 
         response = RedirectResponse(url="/dashboard", status_code=status.HTTP_303_SEE_OTHER)
-        response.set_cookie(
-            key="session_id",
-            value=session_id,
-            max_age=settings.session_ttl,
-            httponly=True,
-            samesite="lax",
-        )
+
+        # Set cookies based on mode
+        if session_service.stateless_mode:
+            # Stateless mode: Store JWT in cookie
+            response.set_cookie(
+                key="jwt_token",
+                value=enriched_jwt,
+                max_age=expiry_hours * 3600,  # Match JWT expiry
+                httponly=True,
+                samesite="lax",
+                secure=False,  # Set to True in production with HTTPS
+            )
+            logger.info(f"Stateless login: JWT cookie set for user={user_id}")
+        else:
+            # Redis mode: Store session ID in cookie
+            response.set_cookie(
+                key="session_id",
+                value=session_id,
+                max_age=settings.session_ttl,
+                httponly=True,
+                samesite="lax",
+            )
+            logger.info(f"Redis login: Session cookie set for user={user_id}")
+
         return response
 
     # Real SSO: redirect to OIDC authorize endpoint
     if not settings.sso_authorize_url:
         raise HTTPException(status_code=500, detail="SSO not configured")
+
+    # Stateless mode: Skip Redis CSRF token storage
+    if redis is None:
+        raise HTTPException(status_code=500, detail="Real SSO requires Redis for CSRF protection")
 
     state = secrets.token_urlsafe(32)
     # Store state in Redis for CSRF protection
@@ -130,19 +159,25 @@ async def sso_callback(
         # Extract user data (includes team and role from OIDC claims)
         user_data = sso_service.extract_user_data(userinfo)
 
-        # Auto-provision user in database (creates team if needed, assigns role)
+        # Auto-provision user in database (creates group if needed, assigns role)
         user_id = user_data["user_id"]
-        await db_manager.auto_provision_user(
+        db_user_id = await db_manager.auto_provision_user(
             user_id=user_id,
             email=user_data["email"],
             name=user_data["name"],
-            team_name=user_data.get("team_name"),
+            group_name=user_data.get("team_name"),
             role=user_data.get("role", "user"),
             username=user_data.get("username", user_id)
         )
 
-        # Fetch fresh user info from DB (to get team_id UUID)
-        db_user = await db_manager.get_user_policy(user_id)
+        if not db_user_id:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to provision user"
+            )
+
+        # Fetch fresh user info from DB (to get group_id)
+        db_user = await db_manager.get_user_policy(db_user_id)
 
         # Determine JWT expiry based on role (security-based)
         role = db_user.get("role", "user")
@@ -154,7 +189,7 @@ async def sso_callback(
         }
         expiry_hours = expiry_map.get(role, 24)
 
-        # Generate enriched JWT with team_id and role
+        # Generate enriched JWT with group_id and role
         jwt_gen = get_jwt_generator()
 
         # Check if external SSO already provided ID token
@@ -165,8 +200,8 @@ async def sso_callback(
             external_payload = pyjwt.decode(id_token, options={"verify_signature": False})
             enriched_jwt = jwt_gen.enrich_external_jwt(
                 external_payload=external_payload,
-                team_id=str(db_user.get("team_id")) if db_user.get("team_id") else None,
-                team_name=db_user.get("team_name"),
+                group_id=db_user.get("group_id"),  # int (BIGINT) or None
+                group_name=db_user.get("group_name"),
                 role=role,
                 allowed_models=db_user.get("allowed_models"),
                 expiry_hours=expiry_hours
@@ -177,8 +212,8 @@ async def sso_callback(
                 user_id=user_id,
                 email=user_data["email"],
                 name=user_data["name"],
-                team_id=str(db_user.get("team_id")) if db_user.get("team_id") else None,
-                team_name=db_user.get("team_name"),
+                group_id=db_user.get("group_id"),  # int (BIGINT) or None
+                group_name=db_user.get("group_name"),
                 role=role,
                 allowed_models=db_user.get("allowed_models"),
                 expiry_hours=expiry_hours
@@ -188,18 +223,37 @@ async def sso_callback(
 
         # Store JWT in session data
         user_data["jwt"] = enriched_jwt
+        user_data["group_id"] = db_user.get("group_id")
+        user_data["group_name"] = db_user.get("group_name")
 
         # Create session
         session_id = await session_service.create_session(user_data)
 
         response = RedirectResponse(url="/dashboard", status_code=status.HTTP_303_SEE_OTHER)
-        response.set_cookie(
-            key="session_id",
-            value=session_id,
-            max_age=settings.session_ttl,
-            httponly=True,
-            samesite="lax",
-        )
+
+        # Set cookies based on mode
+        if session_service.stateless_mode:
+            # Stateless mode: Store JWT in cookie
+            response.set_cookie(
+                key="jwt_token",
+                value=enriched_jwt,
+                max_age=expiry_hours * 3600,  # Match JWT expiry
+                httponly=True,
+                samesite="lax",
+                secure=False,  # Set to True in production with HTTPS
+            )
+            logger.info(f"Stateless callback: JWT cookie set for user={user_id}")
+        else:
+            # Redis mode: Store session ID in cookie
+            response.set_cookie(
+                key="session_id",
+                value=session_id,
+                max_age=settings.session_ttl,
+                httponly=True,
+                samesite="lax",
+            )
+            logger.info(f"Redis callback: Session cookie set for user={user_id}")
+
         return response
 
     except Exception as e:
@@ -222,4 +276,5 @@ async def logout(
 
     response = RedirectResponse(url="/", status_code=status.HTTP_303_SEE_OTHER)
     response.delete_cookie("session_id")
+    response.delete_cookie("jwt_token")  # Also delete JWT cookie (stateless mode)
     return response

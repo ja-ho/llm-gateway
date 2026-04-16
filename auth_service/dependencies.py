@@ -3,7 +3,13 @@
 import logging
 from typing import Optional
 from fastapi import Request, HTTPException, status, Depends
-import redis.asyncio as aioredis
+
+try:
+    import redis.asyncio as aioredis
+    REDIS_AVAILABLE = True
+except ImportError:
+    REDIS_AVAILABLE = False
+    aioredis = None
 
 from auth_service.models import UserSession
 from auth_service.services import SessionService, LiteLLMClient
@@ -18,8 +24,13 @@ def get_session_cookie(request: Request) -> Optional[str]:
     return request.cookies.get("session_id")
 
 
-async def get_session_service(redis: aioredis.Redis = Depends(get_redis)) -> SessionService:
-    """Get SessionService instance"""
+async def get_session_service(redis: Optional[aioredis.Redis] = Depends(get_redis)) -> SessionService:
+    """
+    Get SessionService instance
+
+    Note: Redis is optional. If Redis is not available, sessions will use
+    JWT cookies (stateless mode).
+    """
     return SessionService(redis)
 
 
@@ -40,24 +51,47 @@ async def get_current_user(
     """
     Dependency: Get current authenticated user
 
+    Supports two modes:
+    1. Redis mode: Session ID in cookie → Redis lookup
+    2. Stateless mode: JWT token in cookie → Direct decode
+
     Raises:
         HTTPException: 401 if not authenticated or session invalid
     """
-    session_id = get_session_cookie(request)
-    if not session_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Not authenticated",
-        )
+    # Try Redis session first (if available)
+    if not session_service.stateless_mode:
+        session_id = get_session_cookie(request)
+        if session_id:
+            session = await session_service.get_session(session_id)
+            if session:
+                return session
 
-    session = await session_service.get_session(session_id)
-    if not session:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired session",
-        )
+    # Fallback: Try JWT cookie (stateless mode)
+    jwt_token = request.cookies.get("jwt_token")
+    if jwt_token:
+        try:
+            from auth_service.services.jwt import get_jwt_service
+            jwt_service = get_jwt_service()
+            payload = jwt_service.verify_token(jwt_token)
 
-    return session
+            # Create UserSession from JWT payload
+            return UserSession(
+                user_id=payload.get("sub", payload.get("user_id", "")),
+                email=payload.get("email", ""),
+                name=payload.get("name", payload.get("sub", "")),
+                role=payload.get("role", "user"),
+                group_id=payload.get("group_id"),
+                group_name=payload.get("group_name"),
+                jwt=jwt_token,
+            )
+        except Exception as e:
+            logger.warning(f"JWT verification failed: {e}")
+
+    # No valid authentication found
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Not authenticated",
+    )
 
 
 async def require_admin(user: UserSession = Depends(get_current_user)) -> UserSession:

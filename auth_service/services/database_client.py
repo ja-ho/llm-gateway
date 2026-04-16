@@ -53,31 +53,147 @@ class DatabaseClient:
     # User Management
     # ========================================================================
 
-    async def create_user(
+    async def auto_provision_user(
         self,
         user_id: str,
         email: str,
+        name: str,
+        group_name: Optional[str] = None,
+        role: str = "user",
+        username: Optional[str] = None
+    ) -> Optional[int]:
+        """
+        Auto-provision user from SSO login.
+
+        Creates or updates user with group assignment and role.
+        If group doesn't exist, creates it with default policy.
+
+        Args:
+            user_id: User identifier (sub from SSO - for logging only)
+            email: User email (unique identifier for database)
+            name: User display name
+            group_name: Group name from SSO claims
+            role: User role (user, team_admin, sys_admin)
+            username: Username from SSO (preferred_username - human-readable)
+
+        Returns:
+            User database ID (int BIGINT) if successful, None on error
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                async with conn.transaction():
+                    # Step 1: Find or create group
+                    group_id = None
+                    if group_name:
+                        group_id = await conn.fetchval(
+                            """
+                            SELECT id FROM groups WHERE group_name = $1
+                            """,
+                            group_name,
+                            timeout=1.0
+                        )
+
+                        if not group_id:
+                            # Auto-create group with default policy
+                            group_id = await conn.fetchval(
+                                """
+                                INSERT INTO groups (group_name, description)
+                                VALUES ($1, $2)
+                                ON CONFLICT (group_name) DO UPDATE
+                                SET group_name = EXCLUDED.group_name
+                                RETURNING id
+                                """,
+                                group_name,
+                                f"Auto-created from SSO: {group_name}",
+                                timeout=2.0
+                            )
+                            logger.info(f"Auto-created group: {group_name} ({group_id})")
+
+                    # Step 2: Check if user exists (by email)
+                    db_user_id = await conn.fetchval(
+                        """
+                        SELECT id FROM users WHERE email = $1
+                        """,
+                        email,
+                        timeout=1.0
+                    )
+
+                    if db_user_id:
+                        # Update existing user
+                        await conn.execute(
+                            """
+                            UPDATE users
+                            SET
+                                username = $1,
+                                name = $2,
+                                group_id = $3,
+                                role = $4,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE email = $5
+                            """,
+                            username or user_id,
+                            name,
+                            group_id,
+                            role,
+                            email,
+                            timeout=2.0
+                        )
+                    else:
+                        # Create new user (id auto-generated)
+                        import hashlib
+                        temp_api_key_hash = hashlib.sha256(f"sso-{user_id}-{email}".encode()).hexdigest()
+
+                        db_user_id = await conn.fetchval(
+                            """
+                            INSERT INTO users (
+                                username, email, name, group_id, role, api_key_hash,
+                                is_active, created_at, updated_at
+                            )
+                            VALUES ($1, $2, $3, $4, $5, $6, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                            RETURNING id
+                            """,
+                            username or user_id,
+                            email,
+                            name,
+                            group_id,
+                            role,
+                            temp_api_key_hash,
+                            timeout=2.0
+                        )
+
+                    logger.info(
+                        f"Auto-provisioned user: sso_id={user_id}, db_id={db_user_id} "
+                        f"(email={email}, group={group_name}, role={role})"
+                    )
+                    return db_user_id
+
+        except Exception as e:
+            logger.error(f"Error auto-provisioning user {user_id}: {e}")
+            return None
+
+    async def create_user(
+        self,
+        email: str,
         username: Optional[str] = None,
         name: Optional[str] = None,
-        team_id: Optional[str] = None,
-        agent_id: Optional[str] = None,
+        group_id: Optional[int] = None,
+        agent_id: Optional[int] = None,
         role: str = "user"
     ) -> Dict[str, Any]:
         """
         Create a new user with a generated API key.
 
         Args:
-            user_id: Unique user identifier (UUID)
-            email: User email address
-            username: Username (optional, defaults to user_id)
+            email: User email address (unique identifier)
+            username: Username (optional, defaults to email)
             name: Display name (optional)
-            team_id: Team UUID (optional)
-            agent_id: Agent UUID (optional)
+            group_id: Group ID (optional, BIGINT)
+            agent_id: Agent ID (optional, BIGINT)
             role: User role (user, team_admin, sys_admin)
 
         Returns:
             {
-                "user_id": str,
+                "user_id": int,  # Auto-generated BIGINT
                 "api_key": str,  # Plain text key (return only once!)
                 "created_at": datetime
             }
@@ -91,31 +207,30 @@ class DatabaseClient:
             api_key_hash = hashlib.sha256(api_key.encode()).hexdigest()
 
             async with self.pool.acquire() as conn:
-                # Insert user
+                # Insert user (id auto-generated by BIGSERIAL)
                 result = await conn.fetchrow(
                     """
                     INSERT INTO users (
-                        id, username, email, name, team_id, agent_id,
+                        username, email, name, group_id, agent_id,
                         role, api_key_hash, is_active, created_at, updated_at
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                     RETURNING id, created_at
                     """,
-                    user_id,
-                    username or user_id,
+                    username or email,
                     email,
                     name,
-                    team_id,
+                    group_id,
                     agent_id,
                     role,
                     api_key_hash,
                     timeout=3.0
                 )
 
-                logger.info(f"User created: {user_id} (email={email}, role={role})")
+                logger.info(f"User created: id={result['id']} (email={email}, role={role})")
 
                 return {
-                    "user_id": str(result["id"]),
+                    "user_id": result["id"],  # Return integer ID
                     "api_key": api_key,  # Return plain text key once
                     "created_at": result["created_at"]
                 }
@@ -127,6 +242,57 @@ class DatabaseClient:
             logger.error(f"Error creating user {user_id}: {e}")
             raise
 
+    async def get_user_policy(self, user_id: int) -> Optional[Dict[str, Any]]:
+        """
+        Get user info with group context for policy resolution.
+
+        Args:
+            user_id: User database ID (BIGINT)
+
+        Returns:
+            User dict with role, group_id, group_name, allowed_models
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    """
+                    SELECT
+                        u.id as user_id,
+                        u.role,
+                        u.group_id,
+                        g.group_name,
+                        g.allowed_models
+                    FROM users u
+                    LEFT JOIN groups g ON u.group_id = g.id
+                    WHERE u.id = $1
+                    """,
+                    user_id,
+                    timeout=1.0
+                )
+
+                if row:
+                    return dict(row)
+
+                # Return minimal defaults if user not found
+                return {
+                    "user_id": user_id,
+                    "role": "user",
+                    "group_id": None,
+                    "group_name": None,
+                    "allowed_models": None
+                }
+
+        except Exception as e:
+            logger.error(f"Error fetching user policy for {user_id}: {e}")
+            # Return defaults on error
+            return {
+                "user_id": user_id,
+                "role": "user",
+                "group_id": None,
+                "group_name": None,
+                "allowed_models": None
+            }
+
     async def get_user(self, user_id: str) -> Optional[Dict[str, Any]]:
         """
         Get user information by ID.
@@ -135,7 +301,7 @@ class DatabaseClient:
             user_id: User UUID
 
         Returns:
-            User dict with team/agent info, or None if not found
+            User dict with group/agent info, or None if not found
         """
         try:
             async with self.pool.acquire() as conn:
@@ -146,8 +312,8 @@ class DatabaseClient:
                         u.username,
                         u.email,
                         u.name,
-                        u.team_id,
-                        t.team_name,
+                        u.group_id,
+                        g.group_name,
                         u.agent_id,
                         a.agent_name,
                         u.role,
@@ -156,7 +322,7 @@ class DatabaseClient:
                         u.created_at,
                         u.updated_at
                     FROM users u
-                    LEFT JOIN teams t ON u.team_id = t.id
+                    LEFT JOIN groups g ON u.group_id = g.id
                     LEFT JOIN agents a ON u.agent_id = a.id
                     WHERE u.id = $1
                     """,
@@ -189,7 +355,7 @@ class DatabaseClient:
                         u.username,
                         u.email,
                         u.name,
-                        u.team_id,
+                        u.group_id,
                         u.agent_id,
                         u.role,
                         u.is_active
@@ -212,7 +378,7 @@ class DatabaseClient:
         username: Optional[str] = None,
         email: Optional[str] = None,
         name: Optional[str] = None,
-        team_id: Optional[str] = None,
+        group_id: Optional[str] = None,
         role: Optional[str] = None,
         is_active: Optional[bool] = None
     ) -> bool:
@@ -224,7 +390,7 @@ class DatabaseClient:
             username: New username (optional)
             email: New email (optional)
             name: New name (optional)
-            team_id: New team ID (optional)
+            group_id: New group ID (optional)
             role: New role (optional)
             is_active: Active status (optional)
 
@@ -252,9 +418,9 @@ class DatabaseClient:
                 params.append(name)
                 param_idx += 1
 
-            if team_id is not None:
-                updates.append(f"team_id = ${param_idx}")
-                params.append(team_id)
+            if group_id is not None:
+                updates.append(f"group_id = ${param_idx}")
+                params.append(group_id)
                 param_idx += 1
 
             if role is not None:
@@ -316,13 +482,13 @@ class DatabaseClient:
                         u.username,
                         u.email,
                         u.name,
-                        u.team_id,
-                        t.team_name,
+                        u.group_id,
+                        g.group_name,
                         u.role,
                         u.is_active,
                         u.created_at
                     FROM users u
-                    LEFT JOIN teams t ON u.team_id = t.id
+                    LEFT JOIN groups g ON u.group_id = g.id
                     ORDER BY u.created_at DESC
                     LIMIT $1 OFFSET $2
                     """,

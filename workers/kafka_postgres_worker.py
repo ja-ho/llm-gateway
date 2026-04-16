@@ -130,8 +130,8 @@ class PostgreSQLBillingWorker:
             latency_ms = event.get("latency_ms", 0)
 
             metadata = event.get("metadata", {})
-            team_id = metadata.get("team_id")
-            team_name = metadata.get("team_name")
+            group_id = metadata.get("group_id")
+            group_name = metadata.get("group_name")
             agent_id = metadata.get("agent_id")
             agent_name = metadata.get("agent_name")
             session_id = metadata.get("session_id")
@@ -146,15 +146,15 @@ class PostgreSQLBillingWorker:
                 await conn.execute(
                     """
                     INSERT INTO token_usage_logs (
-                        user_id, team_id, agent_id, model,
+                        user_id, group_id, agent_id, model,
                         prompt_tokens, completion_tokens, total_tokens,
                         latency_ms, created_at,
-                        team_name, agent_name, session_id,
+                        group_name, agent_name, session_id,
                         policy_mode, is_redirected, original_model
                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
                     """,
                     user_id,
-                    team_id,
+                    group_id,
                     agent_id,
                     model,
                     prompt_tokens,
@@ -162,7 +162,7 @@ class PostgreSQLBillingWorker:
                     total_tokens,
                     latency_ms,
                     datetime.fromisoformat(timestamp.replace('Z', '+00:00')),
-                    team_name,
+                    group_name,
                     agent_name,
                     session_id,
                     policy_mode,

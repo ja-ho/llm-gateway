@@ -99,23 +99,23 @@ class JWTAuthenticator:
             exp = payload.get("exp")
             name = payload.get("name", payload.get("preferred_username", ""))
 
-            # Extract team and role DIRECTLY from JWT claims (SSO에서 이미 처리됨)
-            # SSO 서비스가 DB lookup 후 JWT에 team_id, role을 이미 넣어줌
-            team_id = payload.get("team_id")  # UUID string
-            team_name = payload.get("team_name")
+            # Extract group and role DIRECTLY from JWT claims (SSO에서 이미 처리됨)
+            # SSO 서비스가 DB lookup 후 JWT에 group_id, role을 이미 넣어줌
+            group_id = payload.get("group_id")  # BIGINT from DB
+            group_name = payload.get("group_name")
             role = payload.get("role", "user")  # user | team_admin | sys_admin
 
-            # Optional: 팀별 모델 제한 (JWT에 포함 가능, 없으면 DB에서 조회)
+            # Optional: 그룹별 모델 제한 (JWT에 포함 가능, 없으면 DB에서 조회)
             allowed_models = payload.get("allowed_models", None)
 
-            logger.debug(f"JWT verified: user={user_id}, team={team_name} ({team_id}), role={role}")
+            logger.debug(f"JWT verified: user={user_id}, group={group_name} ({group_id}), role={role}")
 
             return {
                 "user_id": user_id,
                 "email": email,
                 "name": name,
-                "team_id": team_id,        # UUID from SSO
-                "team_name": team_name,    # for logging
+                "group_id": group_id,        # BIGINT from SSO
+                "group_name": group_name,    # for logging
                 "role": role,              # already mapped by SSO
                 "allowed_models": allowed_models,  # optional
                 "exp": exp,
@@ -200,7 +200,7 @@ class MockJWTAuthenticator:
                 "user_id": user_id,
                 "email": f"{user_id}@mock.local",
                 "name": f"Mock User {user_id}",
-                "team_name": "Engineering",  # Default mock team
+                "group_name": "Engineering",  # Default mock group
                 "role": "user",  # Default mock role
                 "exp": None,
                 "raw_payload": {"sub": user_id, "mock": True}

@@ -1,5 +1,6 @@
 # Kafka Client
 kafka-python==2.0.2
+python-snappy==0.7.3
 
 # Database Clients
 asyncpg==0.29.0
