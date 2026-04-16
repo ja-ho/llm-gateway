@@ -245,9 +245,9 @@ class EnterpriseDatabaseManager:
 
         Returns:
             {
-                "user_id": UUID,
-                "group_id": UUID,
-                "agent_id": UUID,  # NEW: Agent this user belongs to
+                "user_id": int,  # BIGINT
+                "group_id": int,  # BIGINT (nullable)
+                "agent_id": int,  # BIGINT (nullable)
                 "user_policy_id": int,
                 "is_active": bool
             }
@@ -1226,12 +1226,12 @@ class EnterpriseDatabaseManager:
                             )
                             logger.info(f"Auto-created group: {group_name} (id={group_id})")
 
-                    # Step 2: Check if user exists
+                    # Step 2: Check if user exists (by email - unique identifier)
                     existing_user = await conn.fetchval(
                         """
-                        SELECT id FROM users WHERE id = $1
+                        SELECT id FROM users WHERE email = $1
                         """,
-                        user_id,
+                        email,
                         timeout=1.0
                     )
 
@@ -1241,22 +1241,20 @@ class EnterpriseDatabaseManager:
                             """
                             UPDATE users
                             SET username = $1,
-                                email = $2,
-                                name = $3,
-                                group_id = $4,
-                                role = $5,
+                                name = $2,
+                                group_id = $3,
+                                role = $4,
                                 updated_at = CURRENT_TIMESTAMP
-                            WHERE id = $6
+                            WHERE email = $5
                             """,
                             username or user_id,  # Use username if provided, fallback to user_id
-                            email,
                             name,
                             group_id,
                             role,
-                            user_id,
+                            email,
                             timeout=1.0
                         )
-                        logger.info(f"Updated SSO user: {user_id} (username={username}) → group={group_name}, role={role}")
+                        logger.info(f"Updated SSO user: {email} (username={username}) → group={group_name}, role={role}")
                     else:
                         # Create new user with temporary API key hash (will be replaced when user generates API key)
                         import hashlib
@@ -1264,10 +1262,9 @@ class EnterpriseDatabaseManager:
 
                         await conn.execute(
                             """
-                            INSERT INTO users (id, username, email, name, group_id, role, api_key_hash, is_active)
-                            VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
+                            INSERT INTO users (username, email, name, group_id, role, api_key_hash, is_active)
+                            VALUES ($1, $2, $3, $4, $5, $6, TRUE)
                             """,
-                            user_id,
                             username or user_id,  # Use username if provided, fallback to user_id
                             email,
                             name,
@@ -1276,7 +1273,7 @@ class EnterpriseDatabaseManager:
                             temp_api_key_hash,
                             timeout=1.0
                         )
-                        logger.info(f"Created SSO user: {user_id} (username={username}) → group={group_name}, role={role}")
+                        logger.info(f"Created SSO user: {email} (username={username}) → group={group_name}, role={role}")
 
                     return True
 
