@@ -148,7 +148,7 @@ class DatabaseClient:
         email: str,
         username: Optional[str] = None,
         name: Optional[str] = None,
-        team_id: Optional[str] = None,
+        group_id: Optional[str] = None,
         agent_id: Optional[str] = None,
         role: str = "user"
     ) -> Dict[str, Any]:
@@ -160,7 +160,7 @@ class DatabaseClient:
             email: User email address
             username: Username (optional, defaults to user_id)
             name: Display name (optional)
-            team_id: Team UUID (optional)
+            group_id: Group UUID (optional)
             agent_id: Agent UUID (optional)
             role: User role (user, team_admin, sys_admin)
 
@@ -184,7 +184,7 @@ class DatabaseClient:
                 result = await conn.fetchrow(
                     """
                     INSERT INTO users (
-                        id, username, email, name, team_id, agent_id,
+                        id, username, email, name, group_id, agent_id,
                         role, api_key_hash, is_active, created_at, updated_at
                     )
                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
@@ -194,7 +194,7 @@ class DatabaseClient:
                     username or user_id,
                     email,
                     name,
-                    team_id,
+                    group_id,
                     agent_id,
                     role,
                     api_key_hash,
@@ -275,7 +275,7 @@ class DatabaseClient:
             user_id: User UUID
 
         Returns:
-            User dict with team/agent info, or None if not found
+            User dict with group/agent info, or None if not found
         """
         try:
             async with self.pool.acquire() as conn:
@@ -286,8 +286,8 @@ class DatabaseClient:
                         u.username,
                         u.email,
                         u.name,
-                        u.team_id,
-                        t.team_name,
+                        u.group_id,
+                        g.group_name,
                         u.agent_id,
                         a.agent_name,
                         u.role,
@@ -296,7 +296,7 @@ class DatabaseClient:
                         u.created_at,
                         u.updated_at
                     FROM users u
-                    LEFT JOIN teams t ON u.team_id = t.id
+                    LEFT JOIN groups g ON u.group_id = g.id
                     LEFT JOIN agents a ON u.agent_id = a.id
                     WHERE u.id = $1
                     """,
@@ -329,7 +329,7 @@ class DatabaseClient:
                         u.username,
                         u.email,
                         u.name,
-                        u.team_id,
+                        u.group_id,
                         u.agent_id,
                         u.role,
                         u.is_active
@@ -352,7 +352,7 @@ class DatabaseClient:
         username: Optional[str] = None,
         email: Optional[str] = None,
         name: Optional[str] = None,
-        team_id: Optional[str] = None,
+        group_id: Optional[str] = None,
         role: Optional[str] = None,
         is_active: Optional[bool] = None
     ) -> bool:
@@ -364,7 +364,7 @@ class DatabaseClient:
             username: New username (optional)
             email: New email (optional)
             name: New name (optional)
-            team_id: New team ID (optional)
+            group_id: New group ID (optional)
             role: New role (optional)
             is_active: Active status (optional)
 
@@ -392,9 +392,9 @@ class DatabaseClient:
                 params.append(name)
                 param_idx += 1
 
-            if team_id is not None:
-                updates.append(f"team_id = ${param_idx}")
-                params.append(team_id)
+            if group_id is not None:
+                updates.append(f"group_id = ${param_idx}")
+                params.append(group_id)
                 param_idx += 1
 
             if role is not None:
@@ -456,13 +456,13 @@ class DatabaseClient:
                         u.username,
                         u.email,
                         u.name,
-                        u.team_id,
-                        t.team_name,
+                        u.group_id,
+                        g.group_name,
                         u.role,
                         u.is_active,
                         u.created_at
                     FROM users u
-                    LEFT JOIN teams t ON u.team_id = t.id
+                    LEFT JOIN groups g ON u.group_id = g.id
                     ORDER BY u.created_at DESC
                     LIMIT $1 OFFSET $2
                     """,
