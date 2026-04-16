@@ -2,7 +2,7 @@
 Enterprise LiteLLM Custom Logger - Enhanced with RPM Throttling
 
 Combines V2 architecture with CodeMate's RPM Throttling feature:
-- Hierarchical Policy (Global → Team → User)
+- Hierarchical Policy (Global → Group → User)
 - Cold Start + Distributed Lock + Staggered Expiration
 - BLOCK/FALLBACK modes
 - **RPM Throttling** (CodeMate feature): When limit exceeded, throttle to N requests/minute instead of hard block
@@ -200,16 +200,16 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
 
             # Get policy based on auth method
             if auth_method == "jwt":
-                # JWT: team_id, role already in payload (SSO에서 처리함)
+                # JWT: group_id, role already in payload (SSO에서 처리함)
                 # DB 조회 없이 Redis에서 team policy만 조회
-                team_id = auth_result.get("team_id")
-                team_name = auth_result.get("team_name")
+                group_id = auth_result.get("group_id")
+                group_name = auth_result.get("group_name")
                 role = auth_result.get("role", "user")
                 allowed_models = auth_result.get("allowed_models", [])
 
-                # Team policy 조회 (Redis cached)
-                if team_id:
-                    policy = await self._get_team_policy(team_id)
+                # Group policy 조회 (Redis cached)
+                if group_id:
+                    policy = await self._get_group_policy(group_id)
                 else:
                     policy = {"daily_limit": 0, "mode": "BLOCK"}
 
@@ -217,18 +217,18 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 if allowed_models:
                     policy["allowed_models"] = allowed_models
 
-                logger.debug(f"JWT auth: user={user_id}, team={team_name}, role={role}")
+                logger.debug(f"JWT auth: user={user_id}, group={group_name}, role={role}")
 
             else:
                 # API Key: 기존 방식 (DB lookup)
                 policy = await self._get_user_policy(user_id)
-                team_id = policy.get("team_id")
-                team_name = policy.get("team_name")
+                group_id = policy.get("group_id")
+                group_name = policy.get("group_name")
                 role = policy.get("role", "user")
 
             # Apply time-based policy (P2 Feature)
             agent_id = policy.get("agent_id")
-            policy = await self._get_time_based_policy(policy, team_id=team_id, agent_id=agent_id)
+            policy = await self._get_time_based_policy(policy, group_id=group_id, agent_id=agent_id)
 
             daily_limit = policy.get("daily_limit", 0)
             mode = policy.get("mode", "BLOCK")  # BLOCK, FALLBACK, or RPM_THROTTLE
@@ -246,9 +246,9 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 data["metadata"]["_agent_type"] = agent_type
 
             # Store team info in metadata (for team-based analytics)
-            if team_id:
-                data["metadata"]["_team_id"] = str(team_id)
-                data["metadata"]["_team_name"] = team_name
+            if group_id:
+                data["metadata"]["_group_id"] = str(group_id)
+                data["metadata"]["_group_name"] = group_name
                 data["metadata"]["_role"] = role
 
             # Migration 006: Budget Features
@@ -267,7 +267,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             if response_headers:
                 data["metadata"]["_budget_headers"] = response_headers
 
-            # Step 3: Team-based Permission Checks
+            # Step 3: Group-based Permission Checks
             allowed_models = policy.get("allowed_models", [])
             allowed_routes = policy.get("allowed_routes", [])
 
@@ -276,12 +276,12 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             if allowed_models and len(allowed_models) > 0:
                 if requested_model not in allowed_models:
                     logger.warning(
-                        f"Model access denied: team={team_name}, model={requested_model}, "
+                        f"Model access denied: group={group_name}, model={requested_model}, "
                         f"allowed={allowed_models}"
                     )
                     raise HTTPException(
                         status_code=403,
-                        detail=f"Team '{team_name}' does not have access to model '{requested_model}'. Allowed models: {', '.join(allowed_models)}"
+                        detail=f"Group '{group_name}' does not have access to model '{requested_model}'. Allowed models: {', '.join(allowed_models)}"
                     )
 
             # Check route permission (if route info available)
@@ -690,8 +690,8 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                         "event_type": "budget_overage",
                         "timestamp": datetime.now(timezone.utc).isoformat(),
                         "user_id": user_id,
-                        "team_id": metadata.get("_team_id"),
-                        "team_name": metadata.get("_team_name"),
+                        "group_id": metadata.get("_group_id"),
+                        "group_name": metadata.get("_group_name"),
                         "budget_percentage": float(budget_pct),
                         "severity": "critical" if budget_pct >= 90 else "warning",
                         "action_taken": (
@@ -1697,7 +1697,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
         Authenticate user via JWT or API Key.
 
         Supports two authentication methods:
-        1. JWT Token (stateless, returns full payload with team_id, role)
+        1. JWT Token (stateless, returns full payload with group_id, role)
         2. API Key (stateful, returns only user_id)
 
         Token format detection:
@@ -1705,7 +1705,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
         - Otherwise: JWT Token
 
         Returns:
-            - JWT: dict with user_id, team_id, role, etc.
+            - JWT: dict with user_id, group_id, role, etc.
             - API Key: dict with only user_id (for backward compatibility)
         """
         # Detect authentication method
@@ -1782,10 +1782,10 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
 
         Flow:
         1. Verify JWT signature with JWKS (local cache)
-        2. Extract user_id, team_id, role from payload
+        2. Extract user_id, group_id, role from payload
         3. No database lookup required (SSO already provisioned)
 
-        Returns: dict with user_id, team_id, team_name, role, allowed_models
+        Returns: dict with user_id, group_id, group_name, role, allowed_models
         """
         try:
             jwt_auth = get_jwt_authenticator()
@@ -1796,9 +1796,9 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 logger.warning("JWT payload missing user_id (sub)")
                 return None
 
-            logger.info(f"User authenticated via JWT: {user_id}, team={payload.get('team_name')}")
+            logger.info(f"User authenticated via JWT: {user_id}, group={payload.get('group_name')}")
 
-            # Return full JWT payload (includes team_id, role, etc.)
+            # Return full JWT payload (includes group_id, role, etc.)
             return payload
 
         except jwt.ExpiredSignatureError:
@@ -1914,7 +1914,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
         """
         Get user's policy from Redis cache + PostgreSQL fallback.
 
-        Policy Resolution Priority: Agent > Team > User > Default
+        Policy Resolution Priority: Agent > Group > User > Default
 
         Returns: {
             "daily_limit": int,
@@ -1924,8 +1924,8 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             "agent_id": UUID (if user belongs to agent),
             "agent_name": str,
             "agent_type": "internal_model_agent" | "external_model_agent",
-            "team_id": UUID (if user belongs to team),
-            "team_name": str,
+            "group_id": UUID (if user belongs to team),
+            "group_name": str,
             "allowed_models": list (team-level model restrictions),
             "allowed_routes": list (team-level route restrictions),
             "role": "user" | "team_admin" | "sys_admin"
@@ -1973,9 +1973,9 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 "agent_id": db_policy.get("agent_id"),
                 "agent_name": db_policy.get("agent_name"),
                 "agent_type": db_policy.get("agent_type"),
-                # Team info (for team-based permissions and analytics)
-                "team_id": db_policy.get("team_id"),
-                "team_name": db_policy.get("team_name"),
+                # Group info (for team-based permissions and analytics)
+                "group_id": db_policy.get("group_id"),
+                "group_name": db_policy.get("group_name"),
                 "allowed_models": allowed_models or [],
                 "allowed_routes": allowed_routes or [],
                 "role": db_policy.get("role", "user"),
@@ -1994,7 +1994,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 f"User policy loaded from DB: {user_id} → "
                 f"limit={policy['daily_limit']}, mode={policy['mode']}, "
                 f"agent={policy.get('agent_name', 'N/A')}, "
-                f"team={policy.get('team_name', 'N/A')}, "
+                f"group={policy.get('group_name', 'N/A')}, "
                 f"role={policy.get('role')}"
             )
             return policy
@@ -2010,18 +2010,18 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 "agent_id": None,
                 "agent_name": None,
                 "agent_type": None,
-                "team_id": None,
-                "team_name": None,
+                "group_id": None,
+                "group_name": None,
                 "allowed_models": [],
                 "allowed_routes": [],
                 "role": "user",
             }
 
-    async def _get_team_policy(self, team_id: str) -> Dict[str, Any]:
+    async def _get_group_policy(self, group_id: str) -> Dict[str, Any]:
         """
-        Get team's policy from Redis cache + PostgreSQL fallback.
+        Get group's policy from Redis cache + PostgreSQL fallback.
 
-        JWT 인증 시 사용 - team_id로 직접 조회 (user_id 불필요)
+        JWT 인증 시 사용 - group_id로 직접 조회 (user_id 불필요)
 
         Returns: {
             "daily_limit": int,
@@ -2032,21 +2032,21 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             "allowed_routes": list
         }
         """
-        cache_key = f"policy:team:{team_id}"
+        cache_key = f"policy:group:{group_id}"
 
         # Try Redis cache
         policy_json = await redis_manager.redis.get(cache_key)
         if policy_json:
             return json.loads(policy_json)
 
-        # Cold Start: Query PostgreSQL for team policy
-        logger.debug(f"Team policy cache miss, querying PostgreSQL for team: {team_id}")
+        # Cold Start: Query PostgreSQL for group policy
+        logger.debug(f"Group policy cache miss, querying PostgreSQL for group: {group_id}")
 
         try:
-            team_policy = await db_manager.get_team_by_id(team_id)
+            group_policy = await db_manager.get_group_by_id(group_id)
 
-            if not team_policy:
-                logger.warning(f"Team {team_id} not found in DB")
+            if not group_policy:
+                logger.warning(f"Group {group_id} not found in DB")
                 return {
                     "daily_limit": 0,
                     "mode": "BLOCK",
@@ -2056,16 +2056,16 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                     "allowed_routes": [],
                 }
 
-            # Get policy details if team has policy_id
-            policy_id = team_policy.get("policy_id")
+            # Get policy details if group has policy_id
+            policy_id = group_policy.get("policy_id")
             if policy_id:
                 policy_details = await db_manager.get_policy_by_id(policy_id)
             else:
                 policy_details = {}
 
             # Parse allowed_models and allowed_routes
-            allowed_models = team_policy.get("allowed_models", [])
-            allowed_routes = team_policy.get("allowed_routes", [])
+            allowed_models = group_policy.get("allowed_models", [])
+            allowed_routes = group_policy.get("allowed_routes", [])
 
             if isinstance(allowed_models, str):
                 allowed_models = json.loads(allowed_models)
@@ -2100,11 +2100,11 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             await redis_manager.redis.setex(cache_key, 600, json.dumps(policy, default=_json_default))
 
 
-            logger.info(f"Team policy loaded from DB: {team_id} → limit={policy['daily_limit']}")
+            logger.info(f"Group policy loaded from DB: {group_id} → limit={policy['daily_limit']}")
             return policy
 
         except Exception as e:
-            logger.error(f"Failed to load team policy for {team_id}: {e}")
+            logger.error(f"Failed to load group policy for {group_id}: {e}")
             # Fail-open: return unlimited policy
             return {
                 "daily_limit": 0,
@@ -2120,7 +2120,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
         policy = await self._get_user_policy(user_id)
         return policy.get("daily_limit", 0)
 
-    async def _get_time_based_policy(self, policy: Dict[str, Any], team_id: Optional[str] = None, agent_id: Optional[str] = None) -> Dict[str, Any]:
+    async def _get_time_based_policy(self, policy: Dict[str, Any], group_id: Optional[str] = None, agent_id: Optional[str] = None) -> Dict[str, Any]:
         """
         시간대별 동적 정책 적용 (P2 Feature)
 
@@ -2150,7 +2150,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
 
         Args:
             policy: 기본 정책 dict
-            team_id: 팀 ID (팀 레벨 스케줄 조회용)
+            group_id: 그룹 ID (그룹 레벨 스케줄 조회용)
             agent_id: 에이전트 ID (에이전트 레벨 스케줄 조회용)
 
         Returns:
@@ -2158,12 +2158,12 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
         """
         current_hour = datetime.now(timezone.utc).hour
 
-        # Priority: Agent Schedule > Team Schedule
+        # Priority: Agent Schedule > Group Schedule
         schedule_key = None
         if agent_id:
             schedule_key = f"policy:schedule:agent:{agent_id}"
-        elif team_id:
-            schedule_key = f"policy:schedule:team:{team_id}"
+        elif group_id:
+            schedule_key = f"policy:schedule:team:{group_id}"
 
         if not schedule_key:
             # 스케줄 키가 없으면 기본 정책 반환
@@ -2258,9 +2258,9 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 "agent_id": metadata.get("_agent_id"),
                 "agent_name": metadata.get("_agent_name"),
                 "agent_type": metadata.get("_agent_type"),
-                # Team info (for team-based analytics)
-                "team_id": metadata.get("_team_id"),
-                "team_name": metadata.get("_team_name"),
+                # Group info (for team-based analytics)
+                "group_id": metadata.get("_group_id"),
+                "group_name": metadata.get("_group_name"),
                 "role": metadata.get("_role"),
                 # Session info (for session analytics)
                 "session_id": metadata.get("_session_id"),
@@ -2598,8 +2598,8 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
 
         # Build audit metadata
         audit_metadata = {
-            "team_id": metadata.get("_team_id"),
-            "team_name": metadata.get("_team_name"),
+            "group_id": metadata.get("_group_id"),
+            "group_name": metadata.get("_group_name"),
             "role": metadata.get("_role"),
             "session_id": metadata.get("_session_id"),
             "model": kwargs.get("model", ""),
