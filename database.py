@@ -2107,6 +2107,440 @@ class EnterpriseDatabaseManager:
                 raise ValueError(f"Invalid period_type: {period_type}")
 
     # ========================================================================
+    # Model Management (Admin Dashboard)
+    # ========================================================================
+
+    async def get_all_models(self) -> List[Dict[str, Any]]:
+        """
+        Get all LLM models for admin dashboard.
+
+        Returns:
+            List of model dictionaries with all fields
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                rows = await conn.fetch(
+                    """
+                    SELECT
+                        id,
+                        model_name,
+                        provider,
+                        litellm_model,
+                        api_base,
+                        api_key_env,
+                        api_key_required,
+                        max_tokens,
+                        max_output_tokens,
+                        input_cost_per_token,
+                        output_cost_per_token,
+                        supports_function_calling,
+                        supports_vision,
+                        supports_streaming,
+                        is_active,
+                        description,
+                        tags,
+                        created_at,
+                        updated_at
+                    FROM llm_models
+                    ORDER BY provider, model_name
+                    """,
+                    timeout=1.0
+                )
+                return [dict(row) for row in rows]
+
+        except Exception as e:
+            logger.error(f"Error getting all models: {e}")
+            return []
+
+    async def get_model_by_id(self, model_id: int) -> Optional[Dict[str, Any]]:
+        """
+        Get single model by ID.
+
+        Args:
+            model_id: Model ID
+
+        Returns:
+            Model dictionary or None if not found
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    """
+                    SELECT
+                        id,
+                        model_name,
+                        provider,
+                        litellm_model,
+                        api_base,
+                        api_key_env,
+                        api_key_required,
+                        max_tokens,
+                        max_output_tokens,
+                        input_cost_per_token,
+                        output_cost_per_token,
+                        supports_function_calling,
+                        supports_vision,
+                        supports_streaming,
+                        is_active,
+                        description,
+                        tags,
+                        created_at,
+                        updated_at
+                    FROM llm_models
+                    WHERE id = $1
+                    """,
+                    model_id,
+                    timeout=1.0
+                )
+                return dict(row) if row else None
+
+        except Exception as e:
+            logger.error(f"Error getting model {model_id}: {e}")
+            return None
+
+    async def create_model(
+        self,
+        model_name: str,
+        provider: str,
+        litellm_model: str,
+        api_base: Optional[str] = None,
+        api_key_env: Optional[str] = None,
+        api_key_required: bool = True,
+        max_tokens: int = 128000,
+        max_output_tokens: Optional[int] = None,
+        input_cost_per_token: float = 0.0,
+        output_cost_per_token: float = 0.0,
+        supports_function_calling: bool = False,
+        supports_vision: bool = False,
+        supports_streaming: bool = True,
+        is_active: bool = True,
+        description: Optional[str] = None,
+        tags: Optional[List[str]] = None
+    ) -> Optional[int]:
+        """
+        Create new LLM model.
+
+        Args:
+            model_name: Model name (e.g., "claude-opus-4")
+            provider: Provider name (e.g., "anthropic")
+            litellm_model: LiteLLM model ID
+            api_base: Optional API base URL
+            api_key_env: Environment variable name for API key
+            api_key_required: Whether API key is required
+            max_tokens: Maximum context tokens
+            max_output_tokens: Maximum output tokens
+            input_cost_per_token: Input cost (USD per token)
+            output_cost_per_token: Output cost (USD per token)
+            supports_function_calling: Function calling support
+            supports_vision: Vision/image support
+            supports_streaming: Streaming support
+            is_active: Whether model is active
+            description: Optional description
+            tags: Optional tags list
+
+        Returns:
+            Created model ID or None on error
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                model_id = await conn.fetchval(
+                    """
+                    INSERT INTO llm_models (
+                        model_name,
+                        provider,
+                        litellm_model,
+                        api_base,
+                        api_key_env,
+                        api_key_required,
+                        max_tokens,
+                        max_output_tokens,
+                        input_cost_per_token,
+                        output_cost_per_token,
+                        supports_function_calling,
+                        supports_vision,
+                        supports_streaming,
+                        is_active,
+                        description,
+                        tags,
+                        created_at,
+                        updated_at
+                    ) VALUES (
+                        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                        $11, $12, $13, $14, $15, $16, NOW(), NOW()
+                    )
+                    RETURNING id
+                    """,
+                    model_name,
+                    provider,
+                    litellm_model,
+                    api_base,
+                    api_key_env,
+                    api_key_required,
+                    max_tokens,
+                    max_output_tokens,
+                    input_cost_per_token,
+                    output_cost_per_token,
+                    supports_function_calling,
+                    supports_vision,
+                    supports_streaming,
+                    is_active,
+                    description,
+                    tags,
+                    timeout=1.0
+                )
+
+                logger.info(f"Created model: {model_name} (ID: {model_id})")
+                return model_id
+
+        except Exception as e:
+            logger.error(f"Error creating model {model_name}: {e}")
+            return None
+
+    async def update_model(
+        self,
+        model_id: int,
+        model_name: Optional[str] = None,
+        provider: Optional[str] = None,
+        litellm_model: Optional[str] = None,
+        api_base: Optional[str] = None,
+        api_key_env: Optional[str] = None,
+        api_key_required: Optional[bool] = None,
+        max_tokens: Optional[int] = None,
+        max_output_tokens: Optional[int] = None,
+        input_cost_per_token: Optional[float] = None,
+        output_cost_per_token: Optional[float] = None,
+        supports_function_calling: Optional[bool] = None,
+        supports_vision: Optional[bool] = None,
+        supports_streaming: Optional[bool] = None,
+        is_active: Optional[bool] = None,
+        description: Optional[str] = None,
+        tags: Optional[List[str]] = None
+    ) -> bool:
+        """
+        Update existing model (only updates provided fields).
+
+        Args:
+            model_id: Model ID to update
+            (other args): Optional fields to update
+
+        Returns:
+            True if updated successfully
+        """
+        try:
+            # Build dynamic UPDATE query for provided fields only
+            update_fields = []
+            params = []
+            param_count = 1
+
+            if model_name is not None:
+                update_fields.append(f"model_name = ${param_count}")
+                params.append(model_name)
+                param_count += 1
+
+            if provider is not None:
+                update_fields.append(f"provider = ${param_count}")
+                params.append(provider)
+                param_count += 1
+
+            if litellm_model is not None:
+                update_fields.append(f"litellm_model = ${param_count}")
+                params.append(litellm_model)
+                param_count += 1
+
+            if api_base is not None:
+                update_fields.append(f"api_base = ${param_count}")
+                params.append(api_base)
+                param_count += 1
+
+            if api_key_env is not None:
+                update_fields.append(f"api_key_env = ${param_count}")
+                params.append(api_key_env)
+                param_count += 1
+
+            if api_key_required is not None:
+                update_fields.append(f"api_key_required = ${param_count}")
+                params.append(api_key_required)
+                param_count += 1
+
+            if max_tokens is not None:
+                update_fields.append(f"max_tokens = ${param_count}")
+                params.append(max_tokens)
+                param_count += 1
+
+            if max_output_tokens is not None:
+                update_fields.append(f"max_output_tokens = ${param_count}")
+                params.append(max_output_tokens)
+                param_count += 1
+
+            if input_cost_per_token is not None:
+                update_fields.append(f"input_cost_per_token = ${param_count}")
+                params.append(input_cost_per_token)
+                param_count += 1
+
+            if output_cost_per_token is not None:
+                update_fields.append(f"output_cost_per_token = ${param_count}")
+                params.append(output_cost_per_token)
+                param_count += 1
+
+            if supports_function_calling is not None:
+                update_fields.append(f"supports_function_calling = ${param_count}")
+                params.append(supports_function_calling)
+                param_count += 1
+
+            if supports_vision is not None:
+                update_fields.append(f"supports_vision = ${param_count}")
+                params.append(supports_vision)
+                param_count += 1
+
+            if supports_streaming is not None:
+                update_fields.append(f"supports_streaming = ${param_count}")
+                params.append(supports_streaming)
+                param_count += 1
+
+            if is_active is not None:
+                update_fields.append(f"is_active = ${param_count}")
+                params.append(is_active)
+                param_count += 1
+
+            if description is not None:
+                update_fields.append(f"description = ${param_count}")
+                params.append(description)
+                param_count += 1
+
+            if tags is not None:
+                update_fields.append(f"tags = ${param_count}")
+                params.append(tags)
+                param_count += 1
+
+            if not update_fields:
+                logger.warning(f"No fields to update for model {model_id}")
+                return False
+
+            # Always update timestamp
+            update_fields.append("updated_at = NOW()")
+
+            # Add model_id as last parameter
+            params.append(model_id)
+
+            query = f"""
+                UPDATE llm_models
+                SET {', '.join(update_fields)}
+                WHERE id = ${param_count}
+            """
+
+            async with self.pool.acquire() as conn:
+                result = await conn.execute(query, *params, timeout=1.0)
+
+                rows_affected = int(result.split()[-1]) if result else 0
+
+                if rows_affected > 0:
+                    logger.info(f"Updated model {model_id}")
+                    return True
+                else:
+                    logger.warning(f"Model {model_id} not found")
+                    return False
+
+        except Exception as e:
+            logger.error(f"Error updating model {model_id}: {e}")
+            return False
+
+    async def delete_model(self, model_id: int) -> bool:
+        """
+        Soft delete model (set is_active = FALSE).
+
+        Soft delete preserves audit trail and prevents FK constraint violations.
+
+        Args:
+            model_id: Model ID to delete
+
+        Returns:
+            True if deleted successfully
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                result = await conn.execute(
+                    """
+                    UPDATE llm_models
+                    SET is_active = FALSE,
+                        updated_at = NOW()
+                    WHERE id = $1
+                      AND is_active = TRUE
+                    """,
+                    model_id,
+                    timeout=1.0
+                )
+
+                rows_affected = int(result.split()[-1]) if result else 0
+
+                if rows_affected > 0:
+                    logger.info(f"Soft deleted model {model_id}")
+                    return True
+                else:
+                    logger.warning(f"Model {model_id} not found or already deleted")
+                    return False
+
+        except Exception as e:
+            logger.error(f"Error deleting model {model_id}: {e}")
+            return False
+
+    async def toggle_model_status(self, model_id: int) -> bool:
+        """
+        Toggle model is_active status (active ↔ inactive).
+
+        Args:
+            model_id: Model ID to toggle
+
+        Returns:
+            True if toggled successfully
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                # Use NOT to flip boolean
+                result = await conn.execute(
+                    """
+                    UPDATE llm_models
+                    SET is_active = NOT is_active,
+                        updated_at = NOW()
+                    WHERE id = $1
+                    """,
+                    model_id,
+                    timeout=1.0
+                )
+
+                rows_affected = int(result.split()[-1]) if result else 0
+
+                if rows_affected > 0:
+                    logger.info(f"Toggled status for model {model_id}")
+                    return True
+                else:
+                    logger.warning(f"Model {model_id} not found")
+                    return False
+
+        except Exception as e:
+            logger.error(f"Error toggling model {model_id} status: {e}")
+            return False
+
+    async def trigger_config_rebuild(self) -> None:
+        """
+        Send PostgreSQL NOTIFY to trigger config.yaml rebuild.
+
+        This notifies auto_sync_models.py listener to rebuild config.
+        Used after model CRUD operations.
+        """
+        try:
+            async with self.pool.acquire() as conn:
+                await conn.execute(
+                    """
+                    NOTIFY llm_models_changed, '{"operation": "MANUAL_TRIGGER"}'
+                    """,
+                    timeout=0.5
+                )
+                logger.info("Sent config rebuild notification (llm_models_changed)")
+
+        except Exception as e:
+            logger.error(f"Error triggering config rebuild: {e}")
+
+    # ========================================================================
     # DEPRECATED: Old batch logger methods (no longer used)
     # ========================================================================
 

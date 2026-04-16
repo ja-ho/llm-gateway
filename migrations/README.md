@@ -12,6 +12,7 @@ This directory contains SQL migration scripts for the LLM Gateway database schem
 | 004 | Model transformation policies | ✅ Integrated into init_db.sql |
 | 005 | Cost-based rate limiting + PEAK detection | ✅ Integrated into init_db.sql |
 | 006 | Budget-based rate limiting | ✅ Integrated into init_db.sql |
+| 007 | Model change notification trigger | 🆕 NEW (Admin Dashboard) |
 
 ---
 
@@ -167,6 +168,69 @@ X-Budget-Daily-Percentage: 85.0%
 
 ---
 
+### Migration 007: Model Change Notification Trigger ⭐ NEW
+
+**What it does:**
+- PostgreSQL NOTIFY trigger for real-time config.yaml rebuild
+- Auto-sync integration with auto_sync_models.py listener
+- Triggered on INSERT/UPDATE/DELETE of llm_models table
+
+**Apply:**
+```bash
+docker exec postgres psql llm_gateway -f migrations/007_model_notify_trigger.sql
+```
+
+**Schema changes:**
+```sql
+-- Notification function
+CREATE OR REPLACE FUNCTION notify_llm_models_changed()
+RETURNS TRIGGER AS $$
+BEGIN
+    PERFORM pg_notify('llm_models_changed',
+        json_build_object(
+            'operation', TG_OP,
+            'model_id', NEW.id,
+            'model_name', NEW.model_name
+        )::text
+    );
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Trigger
+CREATE TRIGGER llm_models_notify
+    AFTER INSERT OR UPDATE OR DELETE ON llm_models
+    FOR EACH ROW
+    EXECUTE FUNCTION notify_llm_models_changed();
+```
+
+**How it works:**
+1. Admin creates/updates/deletes model via REST API
+2. PostgreSQL trigger fires automatically
+3. Sends NOTIFY on 'llm_models_changed' channel
+4. auto_sync_models.py listener receives notification
+5. Rebuilds config.yaml from database
+6. Restarts LiteLLM proxy (1-2s downtime)
+
+**Testing:**
+```bash
+# Terminal 1: Start listener
+python config/auto_sync_models.py
+
+# Terminal 2: Trigger change (any of these)
+psql llm_gateway -c "UPDATE llm_models SET is_active = NOT is_active WHERE id = 1"
+psql llm_gateway -c "NOTIFY llm_models_changed, '{\"operation\": \"MANUAL_TRIGGER\"}'"
+
+# Terminal 1: Should see notification received
+```
+
+**Integration with Admin Dashboard:**
+- All model CRUD operations automatically trigger config rebuild
+- No manual intervention required
+- Seamless model management workflow
+
+---
+
 ## Migration Safety
 
 All migrations use:
@@ -276,6 +340,12 @@ docker exec postgres-prod psql llm_gateway -c "SELECT budget_warning_threshold_1
 ---
 
 ## Migration History
+
+### 2026-04-16: Migration 007
+- Model change notification trigger
+- Auto-sync integration
+- Real-time config rebuild
+- Admin dashboard support
 
 ### 2026-04-15: Migration 006
 - Budget-based rate limiting

@@ -1,8 +1,14 @@
-"""Model Management Admin Routes"""
+"""
+Model Management REST API
+
+API-first architecture for admin dashboard (SPA-ready).
+Provides CRUD operations for LLM models with automatic config rebuild.
+"""
 
 import logging
-from fastapi import APIRouter, Request, HTTPException, Depends, Form, status
-from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
+from typing import List, Optional
+from pydantic import BaseModel, Field
+from fastapi import APIRouter, HTTPException, Depends, status
 
 from auth_service.models import UserSession
 from auth_service.dependencies import require_admin
@@ -10,279 +16,397 @@ from database import db_manager
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/admin/models", tags=["model-management"])
+router = APIRouter(prefix="/api/v1/admin/models", tags=["models-api"])
 
 
-@router.get("", response_class=HTMLResponse)
-async def models_management_page(
-    request: Request,
-    user: UserSession = Depends(require_admin),
-):
-    """Admin: Model management page"""
+# ============================================================================
+# Pydantic Models (Request/Response Schemas)
+# ============================================================================
 
-    # Fetch models from PostgreSQL
-    if not db_manager.pool:
-        await db_manager.initialize()
+class ModelResponse(BaseModel):
+    """Model response schema"""
+    id: int
+    model_name: str
+    provider: str
+    litellm_model: str
+    api_base: Optional[str] = None
+    api_key_env: Optional[str] = None
+    api_key_required: bool
+    max_tokens: int
+    max_output_tokens: Optional[int] = None
+    input_cost_per_token: float
+    output_cost_per_token: float
+    supports_function_calling: bool
+    supports_vision: bool
+    supports_streaming: bool
+    is_active: bool
+    description: Optional[str] = None
+    tags: Optional[List[str]] = None
 
-    async with db_manager.pool.acquire() as conn:
-        models = await conn.fetch("""
-            SELECT
-                id, model_name, provider, litellm_model,
-                api_base, api_key_env, api_key_required,
-                max_tokens, input_cost_per_token, output_cost_per_token,
-                supports_function_calling, supports_vision,
-                is_active, created_at
-            FROM llm_models
-            ORDER BY provider, model_name
-        """)
-
-    # Build table rows
-    models_rows = ""
-    for model in models:
-        status_badge = "🟢 Active" if model['is_active'] else "🔴 Inactive"
-        provider_badge = {
-            'anthropic': '🔮 Anthropic',
-            'openai': '🤖 OpenAI',
-            'ollama': '🦙 Ollama',
-            'google': '🔍 Google',
-        }.get(model['provider'], model['provider'])
-
-        api_info = "No API key" if not model['api_key_required'] else model['api_key_env']
-        cost = f"${model['input_cost_per_token']:.6f} / ${model['output_cost_per_token']:.6f}"
-
-        models_rows += f"""
-        <tr>
-            <td><strong>{model['model_name']}</strong></td>
-            <td>{provider_badge}</td>
-            <td><small>{model['litellm_model']}</small></td>
-            <td><small>{api_info}</small></td>
-            <td>{model['max_tokens']:,}</td>
-            <td><small>{cost}</small></td>
-            <td>{'✅' if model['supports_function_calling'] else '❌'}</td>
-            <td>{'✅' if model['supports_vision'] else '❌'}</td>
-            <td>{status_badge}</td>
-            <td>
-                <form action="/admin/models/{model['id']}/toggle" method="POST" style="display:inline">
-                    <button type="submit" class="btn-small">
-                        {'Disable' if model['is_active'] else 'Enable'}
-                    </button>
-                </form>
-            </td>
-        </tr>
-        """
-
-    return HTMLResponse(f"""
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <title>Model Management - LLM Gateway</title>
-        <style>
-            body {{ font-family: Arial, sans-serif; padding: 20px; background: #f5f5f5; }}
-            .container {{ max-width: 1400px; margin: 0 auto; background: white; padding: 30px; border-radius: 8px; }}
-            h1 {{ color: #333; }}
-            table {{ width: 100%; border-collapse: collapse; margin: 20px 0; font-size: 14px; }}
-            th, td {{ padding: 10px; text-align: left; border-bottom: 1px solid #ddd; }}
-            th {{ background: #f8f9fa; font-weight: bold; }}
-            tr:hover {{ background: #f5f5f5; }}
-            .btn {{ padding: 10px 20px; background: #007bff; color: white; border: none; border-radius: 5px; cursor: pointer; margin: 5px; text-decoration: none; display: inline-block; }}
-            .btn:hover {{ background: #0056b3; }}
-            .btn-small {{ padding: 5px 10px; font-size: 12px; background: #28a745; color: white; border: none; border-radius: 3px; cursor: pointer; }}
-            .btn-danger {{ background: #dc3545; }}
-            .card {{ background: #f8f9fa; padding: 20px; border-radius: 8px; margin: 20px 0; }}
-            input, select {{ padding: 8px; margin: 5px; width: 250px; border: 1px solid #ddd; border-radius: 4px; }}
-            .form-group {{ margin: 15px 0; }}
-            label {{ display: inline-block; width: 200px; font-weight: bold; }}
-            .info {{ background: #d1ecf1; border-left: 4px solid #0c5460; padding: 15px; margin: 15px 0; border-radius: 4px; }}
-        </style>
-    </head>
-    <body>
-        <div class="container">
-            <h1>🤖 LLM Model Management</h1>
-
-            <div class="info">
-                <strong>💡 Model Management:</strong><br>
-                • Add/Remove models without restarting LiteLLM<br>
-                • After changes, run: <code>python config/build_config_from_db.py && docker restart llm-gateway-litellm</code><br>
-                • Models stored in PostgreSQL <code>llm_models</code> table
-            </div>
-
-            <div class="card">
-                <h2>➕ Add New Model</h2>
-                <form action="/admin/models" method="POST">
-                    <div class="form-group">
-                        <label>Model Name:</label>
-                        <input type="text" name="model_name" placeholder="e.g., gpt-4o" required>
-                    </div>
-
-                    <div class="form-group">
-                        <label>Provider:</label>
-                        <select name="provider" required>
-                            <option value="anthropic">🔮 Anthropic</option>
-                            <option value="openai">🤖 OpenAI</option>
-                            <option value="google">🔍 Google</option>
-                            <option value="ollama">🦙 Ollama (Local)</option>
-                        </select>
-                    </div>
-
-                    <div class="form-group">
-                        <label>LiteLLM Model ID:</label>
-                        <input type="text" name="litellm_model" placeholder="e.g., openai/gpt-4o" required>
-                    </div>
-
-                    <div class="form-group">
-                        <label>API Base (Optional):</label>
-                        <input type="text" name="api_base" placeholder="e.g., http://localhost:11434/v1">
-                    </div>
-
-                    <div class="form-group">
-                        <label>API Key Env Var:</label>
-                        <input type="text" name="api_key_env" placeholder="e.g., OPENAI_API_KEY">
-                    </div>
-
-                    <div class="form-group">
-                        <label>Max Tokens:</label>
-                        <input type="number" name="max_tokens" value="128000" required>
-                    </div>
-
-                    <div class="form-group">
-                        <label>Input Cost (per token):</label>
-                        <input type="number" name="input_cost" step="0.0000001" value="0.000003">
-                    </div>
-
-                    <div class="form-group">
-                        <label>Output Cost (per token):</label>
-                        <input type="number" name="output_cost" step="0.0000001" value="0.000015">
-                    </div>
-
-                    <button type="submit" class="btn">Add Model</button>
-                </form>
-            </div>
-
-            <h2>📋 All Models</h2>
-            <table>
-                <thead>
-                    <tr>
-                        <th>Model Name</th>
-                        <th>Provider</th>
-                        <th>LiteLLM ID</th>
-                        <th>API Key</th>
-                        <th>Max Tokens</th>
-                        <th>Cost (in/out)</th>
-                        <th>Function Call</th>
-                        <th>Vision</th>
-                        <th>Status</th>
-                        <th>Actions</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {models_rows}
-                </tbody>
-            </table>
-
-            <a href="/dashboard" class="btn">Back to Dashboard</a>
-            <a href="/admin/models/rebuild" class="btn btn-danger">🔄 Rebuild Config</a>
-        </div>
-    </body>
-    </html>
-    """)
+    class Config:
+        from_attributes = True
 
 
-@router.post("")
-async def create_model(
-    request: Request,
-    model_name: str = Form(...),
-    provider: str = Form(...),
-    litellm_model: str = Form(...),
-    api_base: str = Form(None),
-    api_key_env: str = Form(None),
-    max_tokens: int = Form(...),
-    input_cost: float = Form(0),
-    output_cost: float = Form(0),
-    user: UserSession = Depends(require_admin),
-):
-    """Admin: Create new model"""
+class ModelCreateRequest(BaseModel):
+    """Model creation request schema"""
+    model_name: str = Field(..., min_length=1, max_length=100, description="Model name (e.g., gpt-4o)")
+    provider: str = Field(..., min_length=1, max_length=50, description="Provider (e.g., openai)")
+    litellm_model: str = Field(..., min_length=1, max_length=100, description="LiteLLM model ID")
+    api_base: Optional[str] = Field(None, description="API base URL")
+    api_key_env: Optional[str] = Field(None, description="Environment variable for API key")
+    api_key_required: bool = Field(default=True, description="Whether API key is required")
+    max_tokens: int = Field(default=128000, ge=1, description="Maximum context tokens")
+    max_output_tokens: Optional[int] = Field(None, ge=1, description="Maximum output tokens")
+    input_cost_per_token: float = Field(default=0.0, ge=0, description="Input cost in USD per token")
+    output_cost_per_token: float = Field(default=0.0, ge=0, description="Output cost in USD per token")
+    supports_function_calling: bool = Field(default=False, description="Function calling support")
+    supports_vision: bool = Field(default=False, description="Vision/image support")
+    supports_streaming: bool = Field(default=True, description="Streaming support")
+    is_active: bool = Field(default=True, description="Whether model is active")
+    description: Optional[str] = Field(None, description="Model description")
+    tags: Optional[List[str]] = Field(None, description="Model tags")
 
-    if not db_manager.pool:
-        await db_manager.initialize()
 
+class ModelUpdateRequest(BaseModel):
+    """Model update request schema (all fields optional)"""
+    model_name: Optional[str] = Field(None, min_length=1, max_length=100)
+    provider: Optional[str] = Field(None, min_length=1, max_length=50)
+    litellm_model: Optional[str] = Field(None, min_length=1, max_length=100)
+    api_base: Optional[str] = None
+    api_key_env: Optional[str] = None
+    api_key_required: Optional[bool] = None
+    max_tokens: Optional[int] = Field(None, ge=1)
+    max_output_tokens: Optional[int] = Field(None, ge=1)
+    input_cost_per_token: Optional[float] = Field(None, ge=0)
+    output_cost_per_token: Optional[float] = Field(None, ge=0)
+    supports_function_calling: Optional[bool] = None
+    supports_vision: Optional[bool] = None
+    supports_streaming: Optional[bool] = None
+    is_active: Optional[bool] = None
+    description: Optional[str] = None
+    tags: Optional[List[str]] = None
+
+
+class ModelIdResponse(BaseModel):
+    """Response after creating model"""
+    model_id: int
+    message: str
+
+
+class MessageResponse(BaseModel):
+    """Generic message response"""
+    message: str
+
+
+# ============================================================================
+# REST API Endpoints
+# ============================================================================
+
+@router.get("", response_model=List[ModelResponse])
+async def list_models(user: UserSession = Depends(require_admin)):
+    """
+    Get all LLM models (admin only).
+
+    Returns list of all models with full details.
+    """
     try:
-        async with db_manager.pool.acquire() as conn:
-            await conn.execute("""
-                INSERT INTO llm_models (
-                    model_name, provider, litellm_model,
-                    api_base, api_key_env, api_key_required,
-                    max_tokens, max_output_tokens,
-                    input_cost_per_token, output_cost_per_token,
-                    supports_function_calling, supports_vision,
-                    is_active
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, TRUE)
-            """,
-                model_name, provider, litellm_model,
-                api_base, api_key_env, bool(api_key_env),
-                max_tokens, max_tokens // 2,
-                input_cost, output_cost,
-                True, False
-            )
+        if not db_manager.pool:
+            await db_manager.initialize()
 
-        logger.info(f"Model created by {user.user_id}: {model_name}")
-        return RedirectResponse(url="/admin/models", status_code=status.HTTP_303_SEE_OTHER)
+        models = await db_manager.get_all_models()
+        return models
 
     except Exception as e:
+        logger.error(f"Error listing models: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to retrieve models: {str(e)}"
+        )
+
+
+@router.get("/{model_id}", response_model=ModelResponse)
+async def get_model(
+    model_id: int,
+    user: UserSession = Depends(require_admin)
+):
+    """
+    Get single model by ID (admin only).
+
+    Args:
+        model_id: Model ID
+
+    Returns:
+        Model details
+    """
+    try:
+        if not db_manager.pool:
+            await db_manager.initialize()
+
+        model = await db_manager.get_model_by_id(model_id)
+
+        if not model:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Model {model_id} not found"
+            )
+
+        return model
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting model {model_id}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to retrieve model: {str(e)}"
+        )
+
+
+@router.post("", status_code=status.HTTP_201_CREATED, response_model=ModelIdResponse)
+async def create_model(
+    model_data: ModelCreateRequest,
+    user: UserSession = Depends(require_admin)
+):
+    """
+    Create new LLM model (admin only).
+
+    Args:
+        model_data: Model creation data
+
+    Returns:
+        Created model ID
+    """
+    try:
+        if not db_manager.pool:
+            await db_manager.initialize()
+
+        # Create model
+        model_id = await db_manager.create_model(
+            model_name=model_data.model_name,
+            provider=model_data.provider,
+            litellm_model=model_data.litellm_model,
+            api_base=model_data.api_base,
+            api_key_env=model_data.api_key_env,
+            api_key_required=model_data.api_key_required,
+            max_tokens=model_data.max_tokens,
+            max_output_tokens=model_data.max_output_tokens,
+            input_cost_per_token=model_data.input_cost_per_token,
+            output_cost_per_token=model_data.output_cost_per_token,
+            supports_function_calling=model_data.supports_function_calling,
+            supports_vision=model_data.supports_vision,
+            supports_streaming=model_data.supports_streaming,
+            is_active=model_data.is_active,
+            description=model_data.description,
+            tags=model_data.tags
+        )
+
+        if not model_id:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to create model"
+            )
+
+        # Trigger config rebuild
+        await db_manager.trigger_config_rebuild()
+
+        logger.info(f"Model created by {user.user_id}: {model_data.model_name} (ID: {model_id})")
+
+        return {
+            "model_id": model_id,
+            "message": f"Model '{model_data.model_name}' created successfully. Config rebuild triggered."
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
         logger.error(f"Error creating model: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to create model: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to create model: {str(e)}"
+        )
 
 
-@router.post("/{model_id}/toggle")
+@router.put("/{model_id}", response_model=MessageResponse)
+async def update_model(
+    model_id: int,
+    model_data: ModelUpdateRequest,
+    user: UserSession = Depends(require_admin)
+):
+    """
+    Update existing model (admin only).
+
+    Only provided fields will be updated.
+
+    Args:
+        model_id: Model ID to update
+        model_data: Fields to update
+
+    Returns:
+        Success message
+    """
+    try:
+        if not db_manager.pool:
+            await db_manager.initialize()
+
+        # Update model
+        success = await db_manager.update_model(
+            model_id=model_id,
+            model_name=model_data.model_name,
+            provider=model_data.provider,
+            litellm_model=model_data.litellm_model,
+            api_base=model_data.api_base,
+            api_key_env=model_data.api_key_env,
+            api_key_required=model_data.api_key_required,
+            max_tokens=model_data.max_tokens,
+            max_output_tokens=model_data.max_output_tokens,
+            input_cost_per_token=model_data.input_cost_per_token,
+            output_cost_per_token=model_data.output_cost_per_token,
+            supports_function_calling=model_data.supports_function_calling,
+            supports_vision=model_data.supports_vision,
+            supports_streaming=model_data.supports_streaming,
+            is_active=model_data.is_active,
+            description=model_data.description,
+            tags=model_data.tags
+        )
+
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Model {model_id} not found"
+            )
+
+        # Trigger config rebuild
+        await db_manager.trigger_config_rebuild()
+
+        logger.info(f"Model {model_id} updated by {user.user_id}")
+
+        return {"message": f"Model {model_id} updated successfully. Config rebuild triggered."}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error updating model {model_id}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update model: {str(e)}"
+        )
+
+
+@router.delete("/{model_id}", response_model=MessageResponse)
+async def delete_model(
+    model_id: int,
+    user: UserSession = Depends(require_admin)
+):
+    """
+    Soft delete model (admin only).
+
+    Sets is_active = FALSE instead of physically deleting.
+
+    Args:
+        model_id: Model ID to delete
+
+    Returns:
+        Success message
+    """
+    try:
+        if not db_manager.pool:
+            await db_manager.initialize()
+
+        # Soft delete
+        success = await db_manager.delete_model(model_id)
+
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Model {model_id} not found or already deleted"
+            )
+
+        # Trigger config rebuild
+        await db_manager.trigger_config_rebuild()
+
+        logger.info(f"Model {model_id} soft deleted by {user.user_id}")
+
+        return {"message": f"Model {model_id} deleted successfully. Config rebuild triggered."}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error deleting model {model_id}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to delete model: {str(e)}"
+        )
+
+
+@router.post("/{model_id}/toggle", response_model=MessageResponse)
 async def toggle_model(
     model_id: int,
-    user: UserSession = Depends(require_admin),
+    user: UserSession = Depends(require_admin)
 ):
-    """Admin: Enable/Disable model"""
+    """
+    Toggle model active status (admin only).
 
-    if not db_manager.pool:
-        await db_manager.initialize()
+    Flips is_active between TRUE and FALSE.
 
-    async with db_manager.pool.acquire() as conn:
-        await conn.execute("""
-            UPDATE llm_models
-            SET is_active = NOT is_active,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = $1
-        """, model_id)
+    Args:
+        model_id: Model ID to toggle
 
-    logger.info(f"Model {model_id} toggled by {user.user_id}")
-    return RedirectResponse(url="/admin/models", status_code=status.HTTP_303_SEE_OTHER)
+    Returns:
+        Success message
+    """
+    try:
+        if not db_manager.pool:
+            await db_manager.initialize()
+
+        # Toggle status
+        success = await db_manager.toggle_model_status(model_id)
+
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Model {model_id} not found"
+            )
+
+        # Trigger config rebuild
+        await db_manager.trigger_config_rebuild()
+
+        logger.info(f"Model {model_id} status toggled by {user.user_id}")
+
+        return {"message": f"Model {model_id} status toggled successfully. Config rebuild triggered."}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error toggling model {model_id}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to toggle model status: {str(e)}"
+        )
 
 
-@router.get("/rebuild")
-async def rebuild_config_page(
-    user: UserSession = Depends(require_admin),
-):
-    """Admin: Rebuild config.yaml from PostgreSQL"""
+@router.post("/rebuild-config", response_model=MessageResponse)
+async def rebuild_config(user: UserSession = Depends(require_admin)):
+    """
+    Manually trigger config.yaml rebuild (admin only).
 
-    return HTMLResponse("""
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <title>Rebuild Config</title>
-        <style>
-            body { font-family: Arial, sans-serif; padding: 20px; text-align: center; }
-            .card { max-width: 600px; margin: 50px auto; padding: 30px; border: 1px solid #ddd; border-radius: 8px; }
-            .btn { padding: 10px 20px; background: #dc3545; color: white; border: none; border-radius: 5px; cursor: pointer; margin: 10px; text-decoration: none; display: inline-block; }
-            code { background: #f5f5f5; padding: 15px; display: block; margin: 20px 0; border-radius: 5px; }
-        </style>
-    </head>
-    <body>
-        <div class="card">
-            <h1>🔄 Rebuild LiteLLM Config</h1>
-            <p>Run this command to rebuild config.yaml from PostgreSQL:</p>
-            <code>
-                python config/build_config_from_db.py<br>
-                docker restart llm-gateway-litellm
-            </code>
-            <p><strong>⚠️ This will restart LiteLLM service (brief downtime)</strong></p>
-            <a href="/admin/models" class="btn">Back to Models</a>
-        </div>
-    </body>
-    </html>
-    """)
+    Sends PostgreSQL NOTIFY to auto_sync_models.py listener.
+
+    Returns:
+        Success message
+    """
+    try:
+        if not db_manager.pool:
+            await db_manager.initialize()
+
+        await db_manager.trigger_config_rebuild()
+
+        logger.info(f"Manual config rebuild triggered by {user.user_id}")
+
+        return {"message": "Config rebuild notification sent successfully"}
+
+    except Exception as e:
+        logger.error(f"Error triggering config rebuild: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to trigger config rebuild: {str(e)}"
+        )

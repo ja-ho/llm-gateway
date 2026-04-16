@@ -25,6 +25,8 @@ from auth_service.routers import (
     keys_router,
     admin_router,
     jwks_router,
+    models_admin_router,
+    admin_dashboard_router,
 )
 from auth_service.config import settings
 
@@ -52,11 +54,13 @@ app.add_middleware(
 )
 
 # Register routers
-app.include_router(jwks_router)        # /.well-known/jwks.json (public, no prefix)
-app.include_router(dashboard_router)   # Root routes (/, /dashboard, /health)
-app.include_router(auth_router)        # /auth/* routes
-app.include_router(keys_router)        # /keys/* routes
-app.include_router(admin_router)       # /admin/* routes
+app.include_router(jwks_router)            # /.well-known/jwks.json (public, no prefix)
+app.include_router(dashboard_router)       # Root routes (/, /dashboard, /health)
+app.include_router(auth_router)            # /auth/* routes
+app.include_router(keys_router)            # /keys/* routes
+app.include_router(admin_router)           # /admin/* routes
+app.include_router(models_admin_router)    # /api/v1/admin/models/* (REST API)
+app.include_router(admin_dashboard_router) # /admin/dashboard/* (UI pages)
 
 # Startup event
 @app.on_event("startup")
