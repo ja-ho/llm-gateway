@@ -200,18 +200,33 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 -- ============================================================================
--- TOKEN USAGE LOGS (Migration 003: team_id → group_id)
+-- TOKEN USAGE LOGS (Migration 003: team_id → group_id, Migration 008: analytics)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS token_usage_logs (
     id BIGSERIAL PRIMARY KEY,
     user_id UUID REFERENCES users(id) ON DELETE SET NULL,
     group_id UUID REFERENCES groups(id) ON DELETE SET NULL,
     agent_id UUID REFERENCES agents(id) ON DELETE SET NULL,
+
+    -- Model tracking (legacy + current)
     requested_model VARCHAR(50) NOT NULL,
     executed_model VARCHAR(50) NOT NULL,
+    model VARCHAR(100),                     -- Migration 008: Used by kafka_postgres_worker
+
+    -- Token usage
     prompt_tokens INT NOT NULL DEFAULT 0,
     completion_tokens INT NOT NULL DEFAULT 0,
     total_tokens INT NOT NULL DEFAULT 0,
+
+    -- Analytics fields (Migration 008)
+    latency_ms INTEGER,                     -- Performance tracking
+    group_name VARCHAR(100),                -- Denormalized for fast queries
+    agent_name VARCHAR(100),                -- Denormalized for fast queries
+    session_id VARCHAR(100),                -- Session-based analytics
+    policy_mode VARCHAR(50),                -- BLOCK, FALLBACK, RPM_THROTTLE
+    original_model VARCHAR(100),            -- For fallback tracking
+
+    -- Status
     is_redirected BOOLEAN DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -231,6 +246,7 @@ CREATE INDEX IF NOT EXISTS idx_groups_parent_id ON groups(parent_group_id);
 CREATE INDEX IF NOT EXISTS idx_agents_agent_name ON agents(agent_name);
 CREATE INDEX IF NOT EXISTS idx_agents_agent_type ON agents(agent_type);
 
+-- Token usage logs indexes (base)
 CREATE INDEX IF NOT EXISTS idx_logs_user_id ON token_usage_logs(user_id);
 CREATE INDEX IF NOT EXISTS idx_logs_group_id ON token_usage_logs(group_id);
 CREATE INDEX IF NOT EXISTS idx_logs_agent_id ON token_usage_logs(agent_id);
@@ -238,6 +254,13 @@ CREATE INDEX IF NOT EXISTS idx_logs_created_at ON token_usage_logs(created_at DE
 CREATE INDEX IF NOT EXISTS idx_logs_user_created ON token_usage_logs(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_group_created ON token_usage_logs(group_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_agent_created ON token_usage_logs(agent_id, created_at DESC);
+
+-- Token usage logs indexes (Migration 008: analytics)
+CREATE INDEX IF NOT EXISTS idx_logs_session_id ON token_usage_logs(session_id) WHERE session_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_logs_policy_mode ON token_usage_logs(policy_mode) WHERE policy_mode IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_logs_model ON token_usage_logs(model);
+CREATE INDEX IF NOT EXISTS idx_logs_redirected ON token_usage_logs(is_redirected, original_model) WHERE is_redirected = TRUE;
+CREATE INDEX IF NOT EXISTS idx_logs_group_time_model ON token_usage_logs(group_id, created_at DESC, model);
 
 -- ============================================================================
 -- TRIGGERS: Circular Reference Prevention

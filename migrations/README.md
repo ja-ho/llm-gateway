@@ -12,7 +12,8 @@ This directory contains SQL migration scripts for the LLM Gateway database schem
 | 004 | Model transformation policies | ✅ Integrated into init_db.sql |
 | 005 | Cost-based rate limiting + PEAK detection | ✅ Integrated into init_db.sql |
 | 006 | Budget-based rate limiting | ✅ Integrated into init_db.sql |
-| 007 | Model change notification trigger | 🆕 NEW (Admin Dashboard) |
+| 007 | Model change notification trigger | ✅ Integrated into init_db.sql |
+| 008 | Token usage logs analytics columns | 🆕 NEW (Worker compatibility) |
 
 ---
 
@@ -228,6 +229,90 @@ psql llm_gateway -c "NOTIFY llm_models_changed, '{\"operation\": \"MANUAL_TRIGGE
 - All model CRUD operations automatically trigger config rebuild
 - No manual intervention required
 - Seamless model management workflow
+
+---
+
+### Migration 008: Token Usage Logs Analytics Columns
+
+**What it does:**
+- Adds analytics columns to `token_usage_logs` table
+- Fixes schema mismatch with `kafka_postgres_worker.py`
+- Enables rich analytics without JOINs (denormalized fields)
+
+**Apply:**
+```bash
+docker exec postgres psql llm_gateway -f migrations/008_token_usage_logs_analytics_columns.sql
+```
+
+**New columns:**
+- `model` VARCHAR(100) - Executed model (used by worker)
+- `latency_ms` INTEGER - Request latency for performance analytics
+- `group_name` VARCHAR(100) - Denormalized team name (fast queries)
+- `agent_name` VARCHAR(100) - Denormalized agent name (fast queries)
+- `session_id` VARCHAR(100) - Session tracking for session-based analytics
+- `policy_mode` VARCHAR(50) - BLOCK, FALLBACK, RPM_THROTTLE
+- `original_model` VARCHAR(100) - Original requested model (for fallback tracking)
+
+**New indexes:**
+```sql
+idx_logs_session_id      -- Session-based analytics
+idx_logs_policy_mode     -- Policy enforcement statistics
+idx_logs_model           -- Model usage analytics
+idx_logs_redirected      -- Fallback tracking
+idx_logs_group_time_model -- Team dashboard queries
+```
+
+**Why this migration:**
+
+Before Migration 008, `kafka_postgres_worker.py` would fail with:
+```
+ERROR: column "latency_ms" does not exist
+ERROR: column "session_id" does not exist
+```
+
+After Migration 008, worker can successfully log:
+- Performance metrics (latency_ms)
+- Session analytics (session_id)
+- Policy enforcement stats (policy_mode, original_model)
+- Fast team reports (group_name, agent_name - no JOIN needed)
+
+**Sample analytics queries:**
+
+```sql
+-- Average latency per model (last 24h)
+SELECT model, AVG(latency_ms) as avg_latency_ms, COUNT(*) as requests
+FROM token_usage_logs
+WHERE created_at > NOW() - INTERVAL '24 hours'
+GROUP BY model
+ORDER BY avg_latency_ms DESC;
+
+-- Fallback statistics (last 7 days)
+SELECT
+    DATE(created_at) as date,
+    COUNT(*) FILTER (WHERE policy_mode = 'FALLBACK') as fallback_count,
+    COUNT(*) as total_requests,
+    ROUND(100.0 * COUNT(*) FILTER (WHERE policy_mode = 'FALLBACK') / COUNT(*), 2) as fallback_pct
+FROM token_usage_logs
+WHERE created_at > NOW() - INTERVAL '7 days'
+GROUP BY DATE(created_at);
+
+-- Team usage without JOIN (fast!)
+SELECT
+    group_name,
+    SUM(total_tokens) as tokens,
+    COUNT(*) as requests,
+    AVG(latency_ms) as avg_latency
+FROM token_usage_logs
+WHERE created_at > NOW() - INTERVAL '24 hours'
+  AND group_name IS NOT NULL
+GROUP BY group_name;
+```
+
+**Compatibility:**
+- Keeps existing `requested_model`, `executed_model` columns
+- All new columns are nullable (no data migration needed)
+- Existing queries continue to work
+- Backward compatible ✅
 
 ---
 
