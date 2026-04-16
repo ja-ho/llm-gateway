@@ -208,10 +208,9 @@ CREATE TABLE IF NOT EXISTS token_usage_logs (
     group_id UUID REFERENCES groups(id) ON DELETE SET NULL,
     agent_id UUID REFERENCES agents(id) ON DELETE SET NULL,
 
-    -- Model tracking (legacy + current)
-    requested_model VARCHAR(50),            -- Legacy: Original request (now NULLABLE)
-    executed_model VARCHAR(50),             -- Legacy: Actually executed (now NULLABLE)
-    model VARCHAR(100),                     -- Migration 008: Used by kafka_postgres_worker
+    -- Model tracking (Migration 008: new schema only)
+    model VARCHAR(100),                     -- Executed model (used by kafka_postgres_worker)
+    original_model VARCHAR(100),            -- Original requested model (for fallback tracking)
 
     -- Token usage
     prompt_tokens INT NOT NULL DEFAULT 0,
@@ -224,7 +223,6 @@ CREATE TABLE IF NOT EXISTS token_usage_logs (
     agent_name VARCHAR(100),                -- Denormalized for fast queries
     session_id VARCHAR(100),                -- Session-based analytics
     policy_mode VARCHAR(50),                -- BLOCK, FALLBACK, RPM_THROTTLE
-    original_model VARCHAR(100),            -- For fallback tracking
 
     -- Status
     is_redirected BOOLEAN DEFAULT FALSE,

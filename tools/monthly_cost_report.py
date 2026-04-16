@@ -87,7 +87,7 @@ async def generate_monthly_report(year: int, month: int):
         SELECT
             a.agent_name,
             a.agent_type,
-            l.requested_model,
+            l.model,
             SUM(l.prompt_tokens) as prompt_tokens,
             SUM(l.completion_tokens) as completion_tokens,
             SUM(l.total_tokens) as total_tokens,
@@ -98,7 +98,7 @@ async def generate_monthly_report(year: int, month: int):
         JOIN users u ON l.user_id = u.id
         LEFT JOIN agents a ON u.agent_id = a.id
         WHERE DATE_TRUNC('month', l.created_at) = $1
-        GROUP BY a.agent_name, a.agent_type, l.requested_model
+        GROUP BY a.agent_name, a.agent_type, l.model
         ORDER BY total_tokens DESC
         """
 
@@ -120,7 +120,7 @@ async def generate_monthly_report(year: int, month: int):
         for row in rows:
             agent_name = row["agent_name"] or "Unknown"
             agent_type = row["agent_type"] or "unknown"
-            model = row["requested_model"]
+            model = row["model"]
             prompt_tokens = row["prompt_tokens"] or 0
             completion_tokens = row["completion_tokens"] or 0
             total_tokens_row = row["total_tokens"] or 0
