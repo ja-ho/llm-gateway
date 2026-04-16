@@ -22,7 +22,45 @@
 -- ============================================================================
 
 -- ============================================================================
--- Step 1: Add new columns
+-- Step 1: Drop NOT NULL constraints from legacy columns
+-- ============================================================================
+
+DO $$
+BEGIN
+    -- Make requested_model nullable (worker doesn't populate it)
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'token_usage_logs'
+          AND column_name = 'requested_model'
+          AND is_nullable = 'NO'
+    ) THEN
+        ALTER TABLE token_usage_logs ALTER COLUMN requested_model DROP NOT NULL;
+        RAISE NOTICE 'Migration 008: requested_model is now NULLABLE';
+    END IF;
+
+    -- Make executed_model nullable (worker doesn't populate it)
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'token_usage_logs'
+          AND column_name = 'executed_model'
+          AND is_nullable = 'NO'
+    ) THEN
+        ALTER TABLE token_usage_logs ALTER COLUMN executed_model DROP NOT NULL;
+        RAISE NOTICE 'Migration 008: executed_model is now NULLABLE';
+    END IF;
+
+END $$;
+
+COMMENT ON COLUMN token_usage_logs.requested_model IS
+    'Legacy: Original requested model (same as original_model in new schema).
+     Now NULLABLE - worker uses original_model instead.';
+
+COMMENT ON COLUMN token_usage_logs.executed_model IS
+    'Legacy: Actually executed model (same as model in new schema).
+     Now NULLABLE - worker uses model instead.';
+
+-- ============================================================================
+-- Step 2: Add new columns
 -- ============================================================================
 
 DO $$
@@ -108,7 +146,7 @@ EXCEPTION
 END $$;
 
 -- ============================================================================
--- Step 2: Backfill model column from executed_model (existing data)
+-- Step 3: Backfill model column from executed_model (existing data)
 -- ============================================================================
 
 DO $$
@@ -130,7 +168,7 @@ EXCEPTION
 END $$;
 
 -- ============================================================================
--- Step 3: Create indexes for analytics queries
+-- Step 4: Create indexes for analytics queries
 -- ============================================================================
 
 -- Session-based analytics
@@ -172,7 +210,7 @@ COMMENT ON INDEX idx_logs_group_time_model IS
     'Optimized for team dashboards (group usage by model over time)';
 
 -- ============================================================================
--- Step 4: Update table comment
+-- Step 5: Update table comment
 -- ============================================================================
 
 COMMENT ON TABLE token_usage_logs IS

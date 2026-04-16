@@ -209,8 +209,8 @@ CREATE TABLE IF NOT EXISTS token_usage_logs (
     agent_id UUID REFERENCES agents(id) ON DELETE SET NULL,
 
     -- Model tracking (legacy + current)
-    requested_model VARCHAR(50) NOT NULL,
-    executed_model VARCHAR(50) NOT NULL,
+    requested_model VARCHAR(50),            -- Legacy: Original request (now NULLABLE)
+    executed_model VARCHAR(50),             -- Legacy: Actually executed (now NULLABLE)
     model VARCHAR(100),                     -- Migration 008: Used by kafka_postgres_worker
 
     -- Token usage
