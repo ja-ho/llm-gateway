@@ -33,7 +33,7 @@ async def sso_redirect(
         user_id = user_data["user_id"]
 
         # Auto-provision user in database (creates group if needed)
-        await db_manager.auto_provision_user(
+        db_user_id = await db_manager.auto_provision_user(
             user_id=user_id,
             email=user_data["email"],
             name=user_data["name"],
@@ -42,8 +42,14 @@ async def sso_redirect(
             username=user_data.get("username", user_id)
         )
 
+        if not db_user_id:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to provision user"
+            )
+
         # Fetch fresh user info from DB (to get group_id)
-        db_user = await db_manager.get_user_policy(user_id)
+        db_user = await db_manager.get_user_policy(db_user_id)
 
         # Determine JWT expiry based on role (security-based)
         role = db_user.get("role", "user")
@@ -155,7 +161,7 @@ async def sso_callback(
 
         # Auto-provision user in database (creates group if needed, assigns role)
         user_id = user_data["user_id"]
-        await db_manager.auto_provision_user(
+        db_user_id = await db_manager.auto_provision_user(
             user_id=user_id,
             email=user_data["email"],
             name=user_data["name"],
@@ -164,8 +170,14 @@ async def sso_callback(
             username=user_data.get("username", user_id)
         )
 
-        # Fetch fresh user info from DB (to get group_id UUID)
-        db_user = await db_manager.get_user_policy(user_id)
+        if not db_user_id:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to provision user"
+            )
+
+        # Fetch fresh user info from DB (to get group_id)
+        db_user = await db_manager.get_user_policy(db_user_id)
 
         # Determine JWT expiry based on role (security-based)
         role = db_user.get("role", "user")

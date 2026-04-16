@@ -61,7 +61,7 @@ class DatabaseClient:
         group_name: Optional[str] = None,
         role: str = "user",
         username: Optional[str] = None
-    ) -> bool:
+    ) -> Optional[int]:
         """
         Auto-provision user from SSO login.
 
@@ -69,15 +69,15 @@ class DatabaseClient:
         If group doesn't exist, creates it with default policy.
 
         Args:
-            user_id: User identifier (sub from SSO - unique ID)
-            email: User email
+            user_id: User identifier (sub from SSO - for logging only)
+            email: User email (unique identifier for database)
             name: User display name
             group_name: Group name from SSO claims
             role: User role (user, team_admin, sys_admin)
             username: Username from SSO (preferred_username - human-readable)
 
         Returns:
-            True if provisioned successfully
+            User database ID (int BIGINT) if successful, None on error
         """
         try:
             async with self.pool.acquire() as conn:
@@ -109,38 +109,67 @@ class DatabaseClient:
                             )
                             logger.info(f"Auto-created group: {group_name} ({group_id})")
 
-                    # Step 2: Upsert user
-                    await conn.execute(
+                    # Step 2: Check if user exists (by email)
+                    db_user_id = await conn.fetchval(
                         """
-                        INSERT INTO users (
-                            id, username, email, name, group_id, role,
-                            is_active, created_at, updated_at
-                        )
-                        VALUES ($1, $2, $3, $4, $5, $6, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                        ON CONFLICT (id) DO UPDATE
-                        SET
-                            username = EXCLUDED.username,
-                            email = EXCLUDED.email,
-                            name = EXCLUDED.name,
-                            group_id = EXCLUDED.group_id,
-                            role = EXCLUDED.role,
-                            updated_at = CURRENT_TIMESTAMP
+                        SELECT id FROM users WHERE email = $1
                         """,
-                        user_id,
-                        username or user_id,
                         email,
-                        name,
-                        group_id,
-                        role,
-                        timeout=2.0
+                        timeout=1.0
                     )
 
-                    logger.info(f"Auto-provisioned user: {user_id} (email={email}, group={group_name}, role={role})")
-                    return True
+                    if db_user_id:
+                        # Update existing user
+                        await conn.execute(
+                            """
+                            UPDATE users
+                            SET
+                                username = $1,
+                                name = $2,
+                                group_id = $3,
+                                role = $4,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE email = $5
+                            """,
+                            username or user_id,
+                            name,
+                            group_id,
+                            role,
+                            email,
+                            timeout=2.0
+                        )
+                    else:
+                        # Create new user (id auto-generated)
+                        import hashlib
+                        temp_api_key_hash = hashlib.sha256(f"sso-{user_id}-{email}".encode()).hexdigest()
+
+                        db_user_id = await conn.fetchval(
+                            """
+                            INSERT INTO users (
+                                username, email, name, group_id, role, api_key_hash,
+                                is_active, created_at, updated_at
+                            )
+                            VALUES ($1, $2, $3, $4, $5, $6, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                            RETURNING id
+                            """,
+                            username or user_id,
+                            email,
+                            name,
+                            group_id,
+                            role,
+                            temp_api_key_hash,
+                            timeout=2.0
+                        )
+
+                    logger.info(
+                        f"Auto-provisioned user: sso_id={user_id}, db_id={db_user_id} "
+                        f"(email={email}, group={group_name}, role={role})"
+                    )
+                    return db_user_id
 
         except Exception as e:
             logger.error(f"Error auto-provisioning user {user_id}: {e}")
-            return False
+            return None
 
     async def create_user(
         self,
@@ -213,12 +242,12 @@ class DatabaseClient:
             logger.error(f"Error creating user {user_id}: {e}")
             raise
 
-    async def get_user_policy(self, user_id: str) -> Optional[Dict[str, Any]]:
+    async def get_user_policy(self, user_id: int) -> Optional[Dict[str, Any]]:
         """
         Get user info with group context for policy resolution.
 
         Args:
-            user_id: User UUID
+            user_id: User database ID (BIGINT)
 
         Returns:
             User dict with role, group_id, group_name, allowed_models
