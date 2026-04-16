@@ -4,8 +4,6 @@
 SELECT 'CREATE DATABASE litellm_db'
 WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'litellm_db')\gexec
 
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-
 -- ============================================================================
 -- USAGE POLICIES (Migration 003+004+005+006)
 -- ============================================================================
@@ -150,12 +148,13 @@ COMMENT ON COLUMN llm_models.litellm_model IS 'LiteLLM model identifier (e.g., a
 
 -- ============================================================================
 -- GROUPS (Migration 003: renamed from teams, hierarchical)
+-- Migration 009: UUID → BIGSERIAL for performance
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS groups (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id BIGSERIAL PRIMARY KEY,
     group_name VARCHAR(100) NOT NULL,
     description TEXT,
-    parent_group_id UUID REFERENCES groups(id) ON DELETE RESTRICT,
+    parent_group_id BIGINT REFERENCES groups(id) ON DELETE RESTRICT,
     depth_level INT DEFAULT 0 CHECK (depth_level >= 0 AND depth_level <= 4),
     policy_id INT REFERENCES usage_policies(id) ON DELETE SET NULL,
     allowed_models JSONB DEFAULT '[]'::jsonb,
@@ -169,9 +168,10 @@ CREATE TABLE IF NOT EXISTS groups (
 
 -- ============================================================================
 -- AGENTS
+-- Migration 009: UUID → BIGSERIAL for performance
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS agents (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id BIGSERIAL PRIMARY KEY,
     agent_name VARCHAR(100) NOT NULL UNIQUE,
     agent_type VARCHAR(50) NOT NULL CHECK (agent_type IN ('internal_model_agent', 'external_model_agent')),
     description TEXT,
@@ -183,14 +183,15 @@ CREATE TABLE IF NOT EXISTS agents (
 
 -- ============================================================================
 -- USERS (Migration 003: team_id → group_id)
+-- Migration 009: UUID → BIGSERIAL for performance
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS users (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id BIGSERIAL PRIMARY KEY,
     username VARCHAR(100),
     email VARCHAR(255),
     name VARCHAR(255),
-    group_id UUID REFERENCES groups(id) ON DELETE SET NULL,
-    agent_id UUID REFERENCES agents(id) ON DELETE SET NULL,
+    group_id BIGINT REFERENCES groups(id) ON DELETE SET NULL,
+    agent_id BIGINT REFERENCES agents(id) ON DELETE SET NULL,
     role VARCHAR(20) DEFAULT 'user' CHECK (role IN ('user', 'team_admin', 'sys_admin')),
     api_key_hash VARCHAR(255) UNIQUE NOT NULL,
     policy_id INT REFERENCES usage_policies(id) ON DELETE SET NULL,
@@ -201,12 +202,13 @@ CREATE TABLE IF NOT EXISTS users (
 
 -- ============================================================================
 -- TOKEN USAGE LOGS (Migration 003: team_id → group_id, Migration 008: analytics)
+-- Migration 009: UUID → BIGINT for performance (4x smaller indexes, faster JOINs)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS token_usage_logs (
     id BIGSERIAL PRIMARY KEY,
-    user_id UUID REFERENCES users(id) ON DELETE SET NULL,
-    group_id UUID REFERENCES groups(id) ON DELETE SET NULL,
-    agent_id UUID REFERENCES agents(id) ON DELETE SET NULL,
+    user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    group_id BIGINT REFERENCES groups(id) ON DELETE SET NULL,
+    agent_id BIGINT REFERENCES agents(id) ON DELETE SET NULL,
 
     -- Model tracking (Migration 008: new schema only)
     model VARCHAR(100),                     -- Executed model (used by kafka_postgres_worker)
@@ -262,12 +264,13 @@ CREATE INDEX IF NOT EXISTS idx_logs_group_time_model ON token_usage_logs(group_i
 
 -- ============================================================================
 -- TRIGGERS: Circular Reference Prevention
+-- Migration 009: UUID → BIGINT
 -- ============================================================================
 CREATE OR REPLACE FUNCTION prevent_circular_group_reference()
 RETURNS TRIGGER AS $$
 DECLARE
     current_depth INT := 0;
-    temp_parent UUID;
+    temp_parent BIGINT;
 BEGIN
     IF NEW.parent_group_id = NEW.id THEN
         RAISE EXCEPTION 'Group cannot be its own parent';
