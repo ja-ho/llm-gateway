@@ -12,6 +12,10 @@
 -- Date: 2026-04-15
 -- ============================================================================
 
+-- Add description column if not exists (required for sample policy)
+ALTER TABLE usage_policies
+  ADD COLUMN IF NOT EXISTS description TEXT;
+
 -- Add global budget warning thresholds
 ALTER TABLE global_config
   ADD COLUMN IF NOT EXISTS budget_warning_threshold_1 INT DEFAULT 80
@@ -45,9 +49,9 @@ INSERT INTO usage_policies (
   policy_name,
   description,
   use_daily_limit,
-  daily_limit,
+  daily_token_limit,
   use_monthly_limit,
-  monthly_limit,
+  monthly_token_limit,
   use_daily_cost_limit,
   daily_cost_limit,
   use_monthly_cost_limit,
@@ -68,7 +72,7 @@ INSERT INTO usage_policies (
   50.0,
   TRUE,
   1000.0,
-  'FALLBACK',
+  'FALLBACK_FREE',
   'AUTO_TRANSFORM',
   '[
     {"model": "claude-opus-4", "budget_threshold_pct": 50},
