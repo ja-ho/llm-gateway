@@ -1,6 +1,6 @@
 """
 JWT Generator for SSO Service
-Generates enriched JWTs with team_id, role, and permissions
+Generates enriched JWTs with group_id, role, and permissions
 """
 
 import jwt
@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 class JWTGenerator:
     """
-    Generate JWTs with enriched claims (team_id, role, permissions)
+    Generate JWTs with enriched claims (group_id, role, permissions)
 
     Internal SSO mode: Self-signed JWTs with RS256
     External SSO mode: Re-sign external JWT with enriched claims
@@ -55,24 +55,24 @@ class JWTGenerator:
         user_id: str,
         email: str,
         name: str,
-        team_id: Optional[str] = None,
-        team_name: Optional[str] = None,
+        group_id: Optional[str] = None,
+        group_name: Optional[str] = None,
         role: str = "user",
         allowed_models: Optional[list] = None,
         custom_claims: Optional[Dict[str, Any]] = None,
         expiry_hours: Optional[int] = None
     ) -> str:
         """
-        Generate enriched JWT with team and permission info
+        Generate enriched JWT with group and permission info
 
         Args:
             user_id: User identifier (employee ID)
             email: User email
             name: User display name
-            team_id: Team UUID (from database)
-            team_name: Team name (for logging/display)
+            group_id: Group UUID (from database)
+            group_name: Group name (for logging/display)
             role: User role (user, team_admin, sys_admin)
-            allowed_models: List of allowed models (optional, overrides team policy)
+            allowed_models: List of allowed models (optional, overrides group policy)
             custom_claims: Additional custom claims
             expiry_hours: Custom token expiry in hours (overrides default if provided)
 
@@ -106,12 +106,12 @@ class JWTGenerator:
 
             # Enriched claims (LLM Gateway specific)
             "user_id": user_id,  # Duplicate for easy access
-            "team_id": team_id,
-            "team_name": team_name,
+            "group_id": group_id,
+            "group_name": group_name,
             "role": role,
         }
 
-        # Optional: allowed_models (overrides team policy in proxy)
+        # Optional: allowed_models (overrides group policy in proxy)
         if allowed_models is not None:
             payload["allowed_models"] = allowed_models
 
@@ -123,7 +123,7 @@ class JWTGenerator:
         token = jwt.encode(payload, self.private_key, algorithm="RS256")
 
         logger.info(
-            f"Generated JWT for user={user_id}, team={team_name} ({team_id}), "
+            f"Generated JWT for user={user_id}, group={group_name} ({group_id}), "
             f"role={role}, exp={exp.isoformat()}"
         )
 
@@ -132,8 +132,8 @@ class JWTGenerator:
     def enrich_external_jwt(
         self,
         external_payload: Dict[str, Any],
-        team_id: str,
-        team_name: str,
+        group_id: str,
+        group_name: str,
         role: str,
         allowed_models: Optional[list] = None,
         expiry_hours: Optional[int] = None
@@ -142,12 +142,12 @@ class JWTGenerator:
         Re-sign external JWT with enriched claims
 
         Used when integrating with external SSO (Keycloak, Okta, etc.)
-        Keeps original claims, adds team_id, role, etc.
+        Keeps original claims, adds group_id, role, etc.
 
         Args:
             external_payload: Original JWT payload from external SSO
-            team_id: Team UUID from database lookup
-            team_name: Team name from database
+            group_id: Group UUID from database lookup
+            group_name: Group name from database
             role: Mapped role from database
             allowed_models: Optional model restrictions
             expiry_hours: Custom token expiry in hours (overrides default if provided)
@@ -177,8 +177,8 @@ class JWTGenerator:
         # Add enriched claims
         payload.update({
             "user_id": payload.get("sub"),
-            "team_id": team_id,
-            "team_name": team_name,
+            "group_id": group_id,
+            "group_name": group_name,
             "role": role,
         })
 
@@ -190,7 +190,7 @@ class JWTGenerator:
 
         logger.info(
             f"Enriched external JWT for user={payload.get('sub')}, "
-            f"team={team_name}, role={role}"
+            f"group={group_name}, role={role}"
         )
 
         return token
@@ -200,8 +200,14 @@ class JWTGenerator:
 _jwt_generator: Optional[JWTGenerator] = None
 
 
-def get_jwt_generator() -> JWTGenerator:
-    """Get global JWT generator singleton"""
+def get_jwt_generator():
+    """Get global JWT generator singleton (or mock in dev mode)"""
+    from auth_service.config import settings
+
+    # Use mock generator in SSO mock mode
+    if settings.sso_mock:
+        return MockJWTGenerator()
+
     global _jwt_generator
     if _jwt_generator is None:
         _jwt_generator = JWTGenerator()

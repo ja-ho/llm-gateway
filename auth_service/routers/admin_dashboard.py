@@ -175,7 +175,7 @@ async def admin_dashboard_home(
 
             <div class="user-info">
                 <strong>Logged in as:</strong> {user.user_id} ({user.role})<br>
-                <strong>Team:</strong> {user.team_name or 'N/A'}<br>
+                <strong>Group:</strong> {user.group_name or 'N/A'}<br>
                 <a href="/dashboard" style="color: #1976d2; text-decoration: none; margin-top: 10px; display: inline-block;">
                     ← Back to User Dashboard
                 </a>

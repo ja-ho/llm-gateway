@@ -11,6 +11,9 @@ class UserSession(BaseModel):
     email: EmailStr = Field(..., description="User email address")
     name: str = Field(..., description="User display name")
     role: str = Field(default="internal_user", description="User role")
+    group_id: Optional[str] = Field(default=None, description="Group UUID")
+    group_name: Optional[str] = Field(default=None, description="Group name")
+    jwt: Optional[str] = Field(default=None, description="JWT token")
     created_at: str = Field(
         default_factory=lambda: datetime.utcnow().isoformat(),
         description="Session creation timestamp"
@@ -23,6 +26,8 @@ class UserSession(BaseModel):
                 "email": "user@company.com",
                 "name": "John Doe",
                 "role": "internal_user",
+                "group_id": "550e8400-e29b-41d4-a716-446655440000",
+                "group_name": "Engineering",
                 "created_at": "2026-04-06T12:00:00.000Z"
             }
         }
