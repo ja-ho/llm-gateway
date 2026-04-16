@@ -78,7 +78,9 @@ Client → LiteLLM Proxy (4000) → LLM Provider
 
 ### Auth Service (`auth_service/`)
 
-FastAPI app (entry point: `app.py`) with routers: `auth.py` (login/logout), `admin.py` (policy management), `keys.py` (API key CRUD), `device_flow.py` (OAuth 2.0 Device Flow), `jwks.py` (public keys). Services layer in `services/`, models in `models/`. Supports SSO via OpenID Connect (Keycloak, Okta, Google, Azure AD) — set `SSO_MOCK=true` for local dev.
+FastAPI app (entry point: `app.py`) with routers: `auth.py` (login/logout), `admin.py` (policy management), `keys.py` (API key CRUD), `device_flow.py` (OAuth 2.0 Device Flow), `jwks.py` (public keys), `models_admin.py` (model CRUD API), `admin_dashboard.py` (admin UI). Services layer in `services/`, models in `models/`. Supports SSO via OpenID Connect (Keycloak, Okta, Google, Azure AD) — set `SSO_MOCK=true` for local dev.
+
+**Admin Dashboard** (`/admin/dashboard`): Web UI for model/policy management. DataTables.js-based interface with auto-sync config.yaml via PostgreSQL NOTIFY trigger (Migration 007). REST API at `/api/v1/admin/models` (7 endpoints). See `docs/ADMIN_DASHBOARD.md`.
 
 ### Workers (`workers/`)
 
@@ -94,7 +96,7 @@ Kafka consumers: `kafka_postgres_worker.py` (billing, batch=100, `llm_usage` eve
 
 ### Database Schema
 
-Key tables in `init_db.sql` and `migrations/`: `usage_policies`, `teams` (with `allowed_models` JSONB), `users` (with `team_id`, `role`), `agents` (with policy override), `token_usage_logs`, `global_config`.
+Key tables in `init_db.sql` and `migrations/`: `usage_policies`, `teams` (with `allowed_models` JSONB), `users` (with `team_id`, `role`), `agents` (with policy override), `token_usage_logs`, `global_config`, `llm_models` (with NOTIFY trigger for auto-sync).
 
 ## Key Conventions
 

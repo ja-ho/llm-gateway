@@ -437,6 +437,25 @@ llm-gateway/
 
 자세한 팀 관리는 [docs/TEAM_MANAGEMENT.md](docs/TEAM_MANAGEMENT.md) 참조
 
+### 2.5. Admin Dashboard (신규 ⭐)
+
+**웹 기반 관리 인터페이스**
+- **모델 관리**: LLM 모델 CRUD (Create/Read/Update/Delete)
+  - DataTables.js 기반 UI (검색/정렬/페이지네이션)
+  - 실시간 활성화/비활성화 토글
+  - 모델 상세 정보 편집 (가격, 토큰 한도, 기능 지원)
+- **자동 동기화**: PostgreSQL NOTIFY 트리거로 config.yaml 자동 재빌드
+  - 모델 변경 시 즉시 반영 (재시작 불필요)
+  - Background listener (`auto_sync_models.py`)
+- **RESTful API**: SPA-ready 아키텍처
+  - `/api/v1/admin/models` - 7개 엔드포인트
+  - OpenAPI 문서 자동 생성
+- **Admin 전용**: sys_admin 역할 필요
+
+**접속**: http://localhost:8001/admin/dashboard
+
+자세한 가이드: [docs/ADMIN_DASHBOARD.md](docs/ADMIN_DASHBOARD.md) ⭐
+
 ### 3. Cold Start 방지
 
 - **분산 락**: 동시 버킷 초기화 방지
