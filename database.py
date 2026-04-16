@@ -141,46 +141,46 @@ class EnterpriseDatabaseManager:
                 row = await conn.fetchrow(
                     """
                     SELECT
-                        COALESCE(agent_p.daily_token_limit, team_p.daily_token_limit, user_p.daily_token_limit, 0) as daily_token_limit,
-                        COALESCE(agent_p.monthly_token_limit, team_p.monthly_token_limit, user_p.monthly_token_limit, 0) as monthly_token_limit,
-                        COALESCE(agent_p.over_limit_action, team_p.over_limit_action, user_p.over_limit_action, 'BLOCK') as over_limit_action,
-                        COALESCE(agent_p.fallback_model, team_p.fallback_model, user_p.fallback_model) as fallback_model,
-                        COALESCE(agent_p.rpm_limit, team_p.rpm_limit, user_p.rpm_limit, 12) as rpm_limit,
+                        COALESCE(agent_p.daily_token_limit, group_p.daily_token_limit, user_p.daily_token_limit, 0) as daily_token_limit,
+                        COALESCE(agent_p.monthly_token_limit, group_p.monthly_token_limit, user_p.monthly_token_limit, 0) as monthly_token_limit,
+                        COALESCE(agent_p.over_limit_action, group_p.over_limit_action, user_p.over_limit_action, 'BLOCK') as over_limit_action,
+                        COALESCE(agent_p.fallback_model, group_p.fallback_model, user_p.fallback_model) as fallback_model,
+                        COALESCE(agent_p.rpm_limit, group_p.rpm_limit, user_p.rpm_limit, 12) as rpm_limit,
                         -- Model transformation fields (Migration 004)
-                        COALESCE(agent_p.model_token_limits, team_p.model_token_limits, user_p.model_token_limits, '{}'::jsonb) as model_token_limits,
-                        COALESCE(agent_p.transformation_chain, team_p.transformation_chain, user_p.transformation_chain, '[]'::jsonb) as transformation_chain,
-                        COALESCE(agent_p.model_limit_period, team_p.model_limit_period, user_p.model_limit_period, 'daily') as model_limit_period,
-                        COALESCE(agent_p.enable_model_transformation, team_p.enable_model_transformation, user_p.enable_model_transformation, FALSE) as enable_model_transformation,
+                        COALESCE(agent_p.model_token_limits, group_p.model_token_limits, user_p.model_token_limits, '{}'::jsonb) as model_token_limits,
+                        COALESCE(agent_p.transformation_chain, group_p.transformation_chain, user_p.transformation_chain, '[]'::jsonb) as transformation_chain,
+                        COALESCE(agent_p.model_limit_period, group_p.model_limit_period, user_p.model_limit_period, 'daily') as model_limit_period,
+                        COALESCE(agent_p.enable_model_transformation, group_p.enable_model_transformation, user_p.enable_model_transformation, FALSE) as enable_model_transformation,
                         -- Cost tracking fields (Migration 005)
-                        COALESCE(agent_p.daily_cost_limit, team_p.daily_cost_limit, user_p.daily_cost_limit) as daily_cost_limit,
-                        COALESCE(agent_p.monthly_cost_limit, team_p.monthly_cost_limit, user_p.monthly_cost_limit) as monthly_cost_limit,
-                        COALESCE(agent_p.use_daily_cost_limit, team_p.use_daily_cost_limit, user_p.use_daily_cost_limit, FALSE) as use_daily_cost_limit,
-                        COALESCE(agent_p.use_monthly_cost_limit, team_p.use_monthly_cost_limit, user_p.use_monthly_cost_limit, FALSE) as use_monthly_cost_limit,
-                        COALESCE(agent_p.cost_over_limit_action, team_p.cost_over_limit_action, user_p.cost_over_limit_action, 'INHERIT_TOKEN') as cost_over_limit_action,
+                        COALESCE(agent_p.daily_cost_limit, group_p.daily_cost_limit, user_p.daily_cost_limit) as daily_cost_limit,
+                        COALESCE(agent_p.monthly_cost_limit, group_p.monthly_cost_limit, user_p.monthly_cost_limit) as monthly_cost_limit,
+                        COALESCE(agent_p.use_daily_cost_limit, group_p.use_daily_cost_limit, user_p.use_daily_cost_limit, FALSE) as use_daily_cost_limit,
+                        COALESCE(agent_p.use_monthly_cost_limit, group_p.use_monthly_cost_limit, user_p.use_monthly_cost_limit, FALSE) as use_monthly_cost_limit,
+                        COALESCE(agent_p.cost_over_limit_action, group_p.cost_over_limit_action, user_p.cost_over_limit_action, 'INHERIT_TOKEN') as cost_over_limit_action,
                         -- PEAK policy fields (Migration 005)
-                        COALESCE(agent_p.enable_peak_detection, team_p.enable_peak_detection, user_p.enable_peak_detection, FALSE) as enable_peak_detection,
-                        COALESCE(agent_p.peak_time_start, team_p.peak_time_start, user_p.peak_time_start, '00:00') as peak_time_start,
-                        COALESCE(agent_p.peak_time_end, team_p.peak_time_end, user_p.peak_time_end, '00:00') as peak_time_end,
-                        COALESCE(agent_p.ttft_percentile, team_p.ttft_percentile, user_p.ttft_percentile, 75) as ttft_percentile,
-                        COALESCE(agent_p.ttft_enter_sec, team_p.ttft_enter_sec, user_p.ttft_enter_sec, 5.0) as ttft_enter_sec,
-                        COALESCE(agent_p.ttft_exit_sec, team_p.ttft_exit_sec, user_p.ttft_exit_sec, 2.0) as ttft_exit_sec,
-                        COALESCE(agent_p.daily_token_cap, team_p.daily_token_cap, user_p.daily_token_cap) as daily_token_cap,
-                        COALESCE(agent_p.peak_rpm_limit, team_p.peak_rpm_limit, user_p.peak_rpm_limit, 25) as peak_rpm_limit,
-                        COALESCE(agent_p.min_ttft_samples, team_p.min_ttft_samples, user_p.min_ttft_samples, 10) as min_ttft_samples,
+                        COALESCE(agent_p.enable_peak_detection, group_p.enable_peak_detection, user_p.enable_peak_detection, FALSE) as enable_peak_detection,
+                        COALESCE(agent_p.peak_time_start, group_p.peak_time_start, user_p.peak_time_start, '00:00') as peak_time_start,
+                        COALESCE(agent_p.peak_time_end, group_p.peak_time_end, user_p.peak_time_end, '00:00') as peak_time_end,
+                        COALESCE(agent_p.ttft_percentile, group_p.ttft_percentile, user_p.ttft_percentile, 75) as ttft_percentile,
+                        COALESCE(agent_p.ttft_enter_sec, group_p.ttft_enter_sec, user_p.ttft_enter_sec, 5.0) as ttft_enter_sec,
+                        COALESCE(agent_p.ttft_exit_sec, group_p.ttft_exit_sec, user_p.ttft_exit_sec, 2.0) as ttft_exit_sec,
+                        COALESCE(agent_p.daily_token_cap, group_p.daily_token_cap, user_p.daily_token_cap) as daily_token_cap,
+                        COALESCE(agent_p.peak_rpm_limit, group_p.peak_rpm_limit, user_p.peak_rpm_limit, 25) as peak_rpm_limit,
+                        COALESCE(agent_p.min_ttft_samples, group_p.min_ttft_samples, user_p.min_ttft_samples, 10) as min_ttft_samples,
                         -- User/Agent/Group context
                         u.agent_id,
                         a.agent_name,
                         a.agent_type,
                         u.group_id,
-                        t.group_name,
-                        t.allowed_models,
-                        t.allowed_routes,
+                        g.group_name,
+                        g.allowed_models,
+                        g.allowed_routes,
                         u.role
                     FROM users u
                     LEFT JOIN agents a ON u.agent_id = a.id
-                    LEFT JOIN groups t ON u.group_id = t.id
+                    LEFT JOIN groups g ON u.group_id = g.id
                     LEFT JOIN usage_policies agent_p ON a.policy_id = agent_p.id
-                    LEFT JOIN usage_policies team_p ON t.policy_id = team_p.id
+                    LEFT JOIN usage_policies group_p ON g.policy_id = group_p.id
                     LEFT JOIN usage_policies user_p ON u.policy_id = user_p.id
                     WHERE u.id = $1
                     """,
@@ -731,24 +731,24 @@ class EnterpriseDatabaseManager:
                 rows = await conn.fetch(
                     """
                     SELECT
-                        t.id as group_id,
-                        t.group_name,
-                        t.description,
-                        t.is_active,
-                        t.allowed_models,
-                        t.allowed_routes,
+                        g.id as group_id,
+                        g.group_name,
+                        g.description,
+                        g.is_active,
+                        g.allowed_models,
+                        g.allowed_routes,
                         p.policy_name,
                         p.daily_token_limit,
                         p.monthly_token_limit,
                         p.over_limit_action,
                         p.fallback_model,
                         COUNT(DISTINCT u.id) as member_count
-                    FROM groups t
-                    LEFT JOIN usage_policies p ON t.policy_id = p.id
-                    LEFT JOIN users u ON u.group_id = t.id
-                    GROUP BY t.id, t.group_name, t.description, t.is_active, t.allowed_models, t.allowed_routes,
+                    FROM groups g
+                    LEFT JOIN usage_policies p ON g.policy_id = p.id
+                    LEFT JOIN users u ON u.group_id = g.id
+                    GROUP BY g.id, g.group_name, g.description, g.is_active, g.allowed_models, g.allowed_routes,
                              p.policy_name, p.daily_token_limit, p.monthly_token_limit, p.over_limit_action, p.fallback_model
-                    ORDER BY t.group_name
+                    ORDER BY g.group_name
                     """
                 )
                 return [dict(row) for row in rows]
