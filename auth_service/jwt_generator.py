@@ -55,7 +55,7 @@ class JWTGenerator:
         user_id: str,
         email: str,
         name: str,
-        group_id: Optional[str] = None,
+        group_id: Optional[int] = None,
         group_name: Optional[str] = None,
         role: str = "user",
         allowed_models: Optional[list] = None,
@@ -66,10 +66,10 @@ class JWTGenerator:
         Generate enriched JWT with group and permission info
 
         Args:
-            user_id: User identifier (employee ID)
+            user_id: User identifier (employee ID or SSO sub)
             email: User email
             name: User display name
-            group_id: Group UUID (from database)
+            group_id: Group ID (BIGINT from database, nullable)
             group_name: Group name (for logging/display)
             role: User role (user, team_admin, sys_admin)
             allowed_models: List of allowed models (optional, overrides group policy)
@@ -132,7 +132,7 @@ class JWTGenerator:
     def enrich_external_jwt(
         self,
         external_payload: Dict[str, Any],
-        group_id: str,
+        group_id: Optional[int],
         group_name: str,
         role: str,
         allowed_models: Optional[list] = None,
@@ -146,7 +146,7 @@ class JWTGenerator:
 
         Args:
             external_payload: Original JWT payload from external SSO
-            group_id: Group UUID from database lookup
+            group_id: Group ID (BIGINT from database lookup, nullable)
             group_name: Group name from database
             role: Mapped role from database
             allowed_models: Optional model restrictions

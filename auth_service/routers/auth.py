@@ -61,7 +61,7 @@ async def sso_redirect(
             user_id=user_id,
             email=user_data["email"],
             name=user_data["name"],
-            group_id=str(db_user.get("group_id")) if db_user.get("group_id") else None,
+            group_id=db_user.get("group_id"),  # int (BIGINT) or None
             group_name=db_user.get("group_name"),
             role=role,
             allowed_models=db_user.get("allowed_models"),
@@ -188,7 +188,7 @@ async def sso_callback(
             external_payload = pyjwt.decode(id_token, options={"verify_signature": False})
             enriched_jwt = jwt_gen.enrich_external_jwt(
                 external_payload=external_payload,
-                group_id=str(db_user.get("group_id")) if db_user.get("group_id") else None,
+                group_id=db_user.get("group_id"),  # int (BIGINT) or None
                 group_name=db_user.get("group_name"),
                 role=role,
                 allowed_models=db_user.get("allowed_models"),
@@ -200,7 +200,7 @@ async def sso_callback(
                 user_id=user_id,
                 email=user_data["email"],
                 name=user_data["name"],
-                group_id=str(db_user.get("group_id")) if db_user.get("group_id") else None,
+                group_id=db_user.get("group_id"),  # int (BIGINT) or None
                 group_name=db_user.get("group_name"),
                 role=role,
                 allowed_models=db_user.get("allowed_models"),

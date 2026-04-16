@@ -572,7 +572,7 @@ class EnterpriseDatabaseManager:
             policy_id: ID of usage policy
 
         Returns:
-            agent_id (UUID as string) if created successfully
+            agent_id (int BIGINT) if created successfully, None on error
         """
         try:
             async with self.pool.acquire() as conn:
@@ -589,13 +589,13 @@ class EnterpriseDatabaseManager:
                     timeout=1.0
                 )
                 logger.info(f"Created agent: {agent_name} (type={agent_type}, id={agent_id})")
-                return str(agent_id)
+                return agent_id  # Return int
 
         except Exception as e:
             logger.error(f"Error creating agent {agent_name}: {e}")
             return None
 
-    async def update_agent_policy(self, agent_id: str, policy_id: int) -> bool:
+    async def update_agent_policy(self, agent_id: int, policy_id: int) -> bool:
         """
         Update agent's policy (for UC 1.2/1.5 admin operations).
 
@@ -776,7 +776,7 @@ class EnterpriseDatabaseManager:
             allowed_routes: List of allowed API routes (empty = all allowed)
 
         Returns:
-            group_id (UUID as string) if created successfully
+            group_id (int BIGINT) if created successfully, None on error
         """
         try:
             import json
@@ -798,7 +798,7 @@ class EnterpriseDatabaseManager:
                     timeout=1.0
                 )
                 logger.info(f"Created group: {group_name} (id={group_id})")
-                return str(group_id)
+                return group_id  # Return int
 
         except Exception as e:
             logger.error(f"Error creating group {group_name}: {e}")
@@ -806,7 +806,7 @@ class EnterpriseDatabaseManager:
 
     async def update_group(
         self,
-        group_id: str,
+        group_id: int,
         description: Optional[str] = None,
         policy_id: Optional[int] = None,
         allowed_models: Optional[List[str]] = None,
@@ -1290,7 +1290,7 @@ class EnterpriseDatabaseManager:
             description: Group description (used if creating new group)
 
         Returns:
-            group_id (UUID as string) if successful
+            group_id (int BIGINT) if successful, None on error
         """
         try:
             async with self.pool.acquire() as conn:
@@ -1304,7 +1304,7 @@ class EnterpriseDatabaseManager:
                 )
 
                 if group_id:
-                    return str(group_id)
+                    return group_id  # Return int
 
                 # Create new group
                 group_id = await conn.fetchval(
@@ -1319,7 +1319,7 @@ class EnterpriseDatabaseManager:
                 )
 
                 logger.info(f"Created new group: {group_name} (id={group_id})")
-                return str(group_id)
+                return group_id  # Return int
 
         except Exception as e:
             logger.error(f"Error getting/creating group {group_name}: {e}")
@@ -1900,13 +1900,13 @@ class EnterpriseDatabaseManager:
         Args:
             group_name: Group name (unique within parent, not globally)
             description: Group description
-            parent_group_id: Parent group UUID (None for root)
+            parent_group_id: Parent group ID (int BIGINT, None for root)
             policy_id: ID of usage policy (optional)
             allowed_models: List of allowed model names (empty = all allowed)
             allowed_routes: List of allowed API routes (empty = all allowed)
 
         Returns:
-            group_id (UUID as string) if created successfully
+            group_id (int BIGINT) if created successfully, None on error
 
         Raises:
             ValueError: If depth would exceed maximum
@@ -1942,7 +1942,7 @@ class EnterpriseDatabaseManager:
                     f"Created hierarchical group: {group_name} "
                     f"(id={group_id}, parent={parent_group_id}, depth={depth_level})"
                 )
-                return str(group_id)
+                return group_id  # Return int
 
         except ValueError as e:
             logger.error(f"Validation error creating group {group_name}: {e}")
