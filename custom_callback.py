@@ -31,6 +31,8 @@ from database import db_manager
 
 # Import JWT authenticator
 from litellm_jwt_auth import get_jwt_authenticator
+from policies.factory import PolicyFactory
+from policies.base import PolicyContext, PolicyDecision
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -233,8 +235,8 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
 
             # Store team info in metadata (for team-based analytics)
             if group_id:
-                data["metadata"]["_group_id"] = str(group_id)
-                data["metadata"]["_group_name"] = group_name
+                data["metadata"]["group_id"] = str(group_id)
+                data["metadata"]["group_name"] = group_name
                 data["metadata"]["_role"] = role
 
             # Migration 006: Budget Features
@@ -357,68 +359,48 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                     # User in NORMAL state
                     data["metadata"]["_peak_state"] = "NORMAL"
 
-            # Step 4: Token Limit Check (existing)
-            # Check if limit exceeded
-            if daily_limit > 0 and current_usage >= daily_limit:
-                logger.warning(
-                    f"Daily limit exceeded: user={user_id}, "
-                    f"usage={current_usage}, limit={daily_limit}, mode={mode}"
+            # Step 4: Token Limit Check (Refactored - Policy System)
+            # Execute token limit policies using modular policy system
+            policy_context = PolicyContext(
+                user_id=user_id,
+                model=data.get("model", ""),
+                current_usage=current_usage,
+                daily_limit=daily_limit,
+                policy_config=policy,
+                metadata=data.get("metadata", {}),
+                redis_manager=redis_manager,
+                group_id=group_id,
+                group_name=group_name,
+            )
+
+            # Create executor from policy configuration
+            policy_executor = PolicyFactory.create_executor(
+                policy_config=policy,
+                default_rpm_limit=self.default_rpm_limit,
+            )
+
+            # Execute policies
+            policy_result = await policy_executor.execute(policy_context)
+
+            # Handle policy decision
+            if policy_result.decision == PolicyDecision.BLOCK:
+                # Block request with error
+                raise HTTPException(
+                    status_code=policy_result.error_code,
+                    detail=policy_result.error_message
+                )
+            elif policy_result.decision == PolicyDecision.TRANSFORM:
+                # Transform model
+                data["model"] = policy_result.new_model
+                logger.info(
+                    f"Model transformed by policy: "
+                    f"{data['metadata'].get('_original_model', 'unknown')} → {policy_result.new_model}, "
+                    f"user={user_id}"
                 )
 
-                # Handle based on mode
-                if mode == "BLOCK":
-                    # Hard block (429)
-                    raise HTTPException(
-                        status_code=429,
-                        detail=f"Daily token limit exceeded. Used: {current_usage:,}, Limit: {daily_limit:,}. Resets at midnight UTC."
-                    )
-
-                elif mode == "FALLBACK" and fallback_model:
-                    # Switch to fallback model
-                    original_model = data.get("model", "")
-                    data["model"] = fallback_model
-                    logger.info(
-                        f"Switching to fallback model: {original_model} → {fallback_model} "
-                        f"(user={user_id}, usage={current_usage}/{daily_limit})"
-                    )
-                    data["metadata"]["_fallback_applied"] = True
-                    data["metadata"]["_original_model"] = original_model
-
-                elif mode == "RPM_THROTTLE" or self.enable_rpm_throttling:
-                    # RPM Throttling: Allow N requests per minute
-                    current_minute = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
-                    rpm_key = f"rpm:{user_id}:{current_minute}"
-
-                    # Increment RPM counter
-                    rpm_count = await redis_manager.redis.incr(rpm_key)
-                    if rpm_count == 1:
-                        # Set expiration on first increment
-                        await redis_manager.redis.expire(rpm_key, 60)
-
-                    # Check if exceeded RPM limit
-                    if rpm_count > rpm_limit:
-                        raise HTTPException(
-                            status_code=429,
-                            detail=(
-                                f"Daily token limit ({daily_limit:,}) exceeded. "
-                                f"Currently limited to {rpm_limit} requests per minute. "
-                                f"Resets at midnight UTC."
-                            )
-                        )
-
-                    logger.info(
-                        f"RPM throttling: user={user_id}, requests={rpm_count}/{rpm_limit} this minute"
-                    )
-                    data["metadata"]["_rpm_throttled"] = True
-                    data["metadata"]["_rpm_count"] = rpm_count
-                    data["metadata"]["_rpm_limit"] = rpm_limit
-
-                else:
-                    # Unknown mode or no fallback model: default to BLOCK
-                    raise HTTPException(
-                        status_code=429,
-                        detail=f"Daily token limit exceeded. Used: {current_usage:,}, Limit: {daily_limit:,}"
-                    )
+            # Update metadata with policy results
+            if policy_result.metadata_updates:
+                data["metadata"].update(policy_result.metadata_updates)
 
             # Store current usage and policy for logging and PEAK evaluation
             data["metadata"]["_usage_before"] = current_usage
@@ -703,7 +685,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                         ),
                         "model": kwargs.get("model", ""),
                         "transformed_model": data.get("model") if metadata.get("_budget_transformed") else None,
-                        "estimated_cost": estimated_cost,
+                        "estimated_cost": metadata.get("_request_cost_usd", 0.0),
                         "metadata": {
                             "daily_spent": metadata.get("_daily_cost_current"),
                             "daily_limit": metadata.get("_daily_cost_limit"),
@@ -1860,7 +1842,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
         # We have the lock, query PostgreSQL
         try:
             usage = await db_manager.get_daily_usage_from_db(
-                user_id, date_str
+                int(user_id), date_str
             )
 
             # Set in Redis with staggered expiration
@@ -1943,7 +1925,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
         logger.debug(f"Policy cache miss, querying PostgreSQL for user: {user_id}")
 
         try:
-            db_policy = await db_manager.get_user_policy(user_id)
+            db_policy = await db_manager.get_user_policy(int(user_id))
 
             # Parse allowed_models and allowed_routes from JSONB
             allowed_models = db_policy.get("allowed_models", [])
@@ -2044,7 +2026,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
         logger.debug(f"Group policy cache miss, querying PostgreSQL for group: {group_id}")
 
         try:
-            group_policy = await db_manager.get_group_by_id(group_id)
+            group_policy = await db_manager.get_group_by_id(int(group_id))
 
             if not group_policy:
                 logger.warning(f"Group {group_id} not found in DB")
@@ -2060,7 +2042,7 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
             # Get policy details if group has policy_id
             policy_id = group_policy.get("policy_id")
             if policy_id:
-                policy_details = await db_manager.get_policy_by_id(policy_id)
+                policy_details = await db_manager.get_policy_by_id(int(policy_id))
             else:
                 policy_details = {}
 
@@ -2260,8 +2242,8 @@ class EnterpriseTokenLoggerEnhanced(CustomLogger):
                 "agent_name": metadata.get("_agent_name"),
                 "agent_type": metadata.get("_agent_type"),
                 # Group info (for team-based analytics)
-                "group_id": metadata.get("_group_id"),
-                "group_name": metadata.get("_group_name"),
+                "group_id": metadata.get("group_id"),
+                "group_name": metadata.get("group_name"),
                 "role": metadata.get("_role"),
                 # Session info (for session analytics)
                 "session_id": metadata.get("_session_id"),
